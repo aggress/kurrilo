@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a bug in kurrilo
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Exact steps, command, or config snippet to reproduce the issue.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: kurrilo version
+      placeholder: "e.g. 0.18.9"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows version & architecture
+      placeholder: "e.g. Windows 11 24H2 (x64)"
+    validations:
+      required: true
+  - type: input
+    id: shell
+    attributes:
+      label: Shell / environment
+      placeholder: "e.g. PowerShell 7, WSL Ubuntu, SSH"
+    validations:
+      required: false

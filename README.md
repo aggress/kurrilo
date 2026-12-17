@@ -1,0 +1,173 @@
+# kurrilo
+
+A fast, native Windows terminal emulator in Rust powered by `libghostty-vt`, bundled Microsoft ConPTY, and Direct3D 11.
+
+![kurrilo demo](docs/media/hero.gif)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/main-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/main-light.png">
+  <img alt="kurrilo main window with tabs, split panes, and inline graphics" src="docs/media/main-dark.png">
+</picture>
+
+## Highlights
+
+- **Ghostty VT engine (`libghostty-vt`):** Full modern terminal emulation including Kitty graphics, Kitty keyboard protocol, synchronized output, OSC 7/8/9/52/133, and Ghostty-compatible `key = value` configuration & themes.
+- **Native Windows GPU rendering:** Direct3D 11 instanced renderer + DirectWrite glyph atlas with per-monitor DPI scaling and automatic WARP software fallback.
+- **Zero-install portable binary:** Statically linked CRT, bundled `conpty.dll` + `OpenConsole.exe`, and bundled JetBrains Mono + Nerd Fonts Symbols (no VC++ redistributable required).
+- **Power features built in:**
+  - Drag-and-drop tabs, splits, command palette (`Ctrl+Shift+P`), quick-terminal visor, and a native Settings window (`Ctrl+,`).
+  - Regex & literal scrollback search (`Ctrl+Shift+F`) with `Alt+Enter` full logical-line copy across screen wraps.
+  - Safe local and remote SSH/SFTP drag-in & drag-out (including optional `tmux` and `herdr` pane awareness) with confirmation dialogs.
+  - Optional local-only control pipe (`kurrilo-ctl`) and OSC 7501 status activity line.
+
+## Try It in One Minute
+
+Quick start (or follow [Install → 1. Portable Zip](#1-portable-zip-github-releases) first to verify checksums and provenance, then skip straight to the `demo.ps1` lines below from inside `kurrilo\`):
+
+Download `kurrilo-<version>-x64.zip` (where `<version>` has no leading `v`, e.g. `0.20.0`) from [GitHub Releases](https://github.com/aggress/kurrilo/releases), open **Windows PowerShell 5.1 or PowerShell 7** in the folder containing the zip, and run (`Unblock-File`, `Expand-Archive`, and `cd` print nothing on success; the zip unpacks into a `kurrilo\` subfolder — if `kurrilo\` already exists, delete it first or pass `-Force` to `Expand-Archive`):
+
+```powershell
+Unblock-File .\kurrilo-<version>-x64.zip
+Expand-Archive .\kurrilo-<version>-x64.zip -DestinationPath .
+cd .\kurrilo
+.\kurrilo.exe
+
+# Run the bundled scripted demo from inside the kurrilo\ folder
+# (opens its own isolated window with two splits, a second tab, colours, an inline Kitty graphic,
+# and activity-line notices using kurrilo-ctl; prints nothing to the console and returns your prompt
+# immediately; uses a temp config under %TEMP%\kurrilo-demo-<pid>, never touching %APPDATA%\kurrilo;
+# no need to close the first window):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\demo.ps1
+# Optional light-theme preview (opens another isolated window in GitHub Light):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\demo.ps1 -Theme "GitHub Light"
+```
+
+`.\kurrilo.exe` opens the kurrilo terminal window, prints nothing to the console, and returns your prompt immediately.
+
+## Install
+
+Requires **Windows 10 22H2+** or **Windows 11** (x64 or ARM64).
+
+### 1. Portable Zip (GitHub Releases)
+
+Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, `<version>` without a leading `v`, e.g. `0.20.0`) and `SHA256SUMS` into the same folder from the [Releases](https://github.com/aggress/kurrilo/releases) page, open **Windows PowerShell 5.1 or PowerShell 7** in that folder, and run:
+
+```powershell
+# Compare SHA-256 against SHA256SUMS (prints True on match; False on mismatch or a mistyped filename; PowerShell -eq is case-insensitive)
+(Get-FileHash .\kurrilo-<version>-x64.zip -Algorithm SHA256).Hash -eq ((Get-Content .\SHA256SUMS | Select-String 'kurrilo-<version>-x64.zip').Line -split '\s+')[0]
+
+# Verify GitHub build provenance (downloaded release assets only; requires GitHub CLI `gh`, logged in)
+gh attestation verify .\kurrilo-<version>-x64.zip --repo aggress/kurrilo
+
+# Unblock, unpack into kurrilo\ (delete any existing kurrilo\ first or pass -Force), enter it, and launch
+# (each command prints nothing on success; .\kurrilo.exe opens the window and returns your prompt immediately)
+Unblock-File .\kurrilo-<version>-x64.zip
+Expand-Archive .\kurrilo-<version>-x64.zip -DestinationPath .
+cd .\kurrilo
+.\kurrilo.exe
+```
+
+On Linux / Git Bash (in the folder holding both files):
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify kurrilo-<version>-x64.zip --repo aggress/kurrilo
+```
+
+> **Note on signing:** Early public `0.x` releases are unsigned (Windows SmartScreen may warn "unknown publisher" — run `Unblock-File` first or choose **More info → Run anyway**) until SignPath Foundation code signing is enabled; see the [Code signing policy](#code-signing-policy) below.
+
+### 2. winget
+
+```powershell
+winget install aggress.kurrilo
+```
+
+### 3. Build from Source
+
+Requires Rust (`rust-toolchain.toml` pins **1.99.1** and `x86_64-pc-windows-msvc`; **1.90+** is the library MSRV), Zig **0.17.1**, a host C compiler, `curl`, `git`, `patch`, `python3`, `tar`, and `sha256sum`. Expect ~5–12 minutes on a 4-CPU machine, ~350–500 MB of downloads, and ~3.3 GB of disk space across Rust, Zig, MSVC CRT/SDK, crates, `libghostty-vt`, ConPTY, fonts, and build artifacts.
+
+**Linux cross-build for Windows x64** (run steps 1–3 outside the repo, e.g. in `$HOME`; repeat `source "$HOME/.cargo/env"` and the `PATH` export in any new shell; `scripts/package` requires a clean git working tree and refuses uncommitted or untracked files):
+
+```bash
+# 1. Host C toolchain (Ubuntu/Debian)
+sudo apt-get update && sudo apt-get install -y build-essential curl git patch python3
+
+# 2. Rust (via https://rustup.rs — rust-toolchain.toml automatically installs 1.99.1 + x86_64-pc-windows-msvc)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+source "$HOME/.cargo/env"
+
+# 3. Zig 0.17.1 (unpacked in $HOME so the git repo stays clean; verify sha256 and add to PATH)
+cd "$HOME"
+curl -fsSLO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig-x86_64-linux-0.17.1.tar.xz" | sha256sum -c -
+tar -xf zig-x86_64-linux-0.17.1.tar.xz
+export PATH="$HOME/zig-x86_64-linux-0.17.1:$PATH"
+
+# 4. Clone the repo and install cross-linker & packaging tools
+git clone https://github.com/aggress/kurrilo && cd kurrilo
+cargo install --locked cargo-xwin@0.25.0
+cargo install --locked --features cli cargo-about@0.9.3
+
+# 5. Fetch pinned upstream dependencies (libghostty-vt, ConPTY, fonts), build, and package the zip
+#    Note: cargo-xwin downloads Microsoft's MSVC CRT and Windows SDK automatically with no prompt, which implies accepting Microsoft's licence terms.
+scripts/xbuild fetch
+scripts/package
+```
+
+`scripts/package` builds the release binaries and writes `target/package/kurrilo-<version>-x64.zip` (printing its SHA-256). To write and verify a local `SHA256SUMS` file:
+
+```bash
+(cd target/package && sha256sum kurrilo-*.zip > SHA256SUMS && sha256sum -c SHA256SUMS)
+```
+
+(The hash matches what `scripts/package` printed; a self-built `target/package` zip and `SHA256SUMS` install on Windows using the same [Portable Zip](#1-portable-zip-github-releases) steps above, skipping `gh attestation verify`, which applies only to downloaded GitHub Releases assets.) For ARM64, add the target and set `ARCH=arm64`:
+
+```bash
+rustup target add aarch64-pc-windows-msvc
+ARCH=arm64 scripts/package
+```
+
+To reproduce an official release build with embedded `cargo-auditable` dependency metadata, also install `cargo-auditable` (`cargo install --locked cargo-auditable`) and run `REPRODUCIBLE=1 CARGO_AUDITABLE=1 scripts/package`.
+
+On native Windows with MSVC Build Tools, unpack `libghostty-vt` via `scripts/xbuild fetch` (Git Bash/WSL) or point `GHOSTTY_SOURCE_DIR` / `GHOSTTY_ZIG_SYSTEM_DIR` at the `libghostty-vt` 1.0.0 release tarballs and run `cargo build --release --locked`.
+
+### Uninstall
+
+- **Portable Zip:** delete the extracted `kurrilo` folder.
+- **winget:** run `winget uninstall aggress.kurrilo`.
+- To also remove saved configuration and profiles, delete `%APPDATA%\kurrilo`.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Authors / committers:** [@aggress](https://github.com/aggress) (maintainer; repository commits made via maintainer-controlled automation carry `@aggress`'s GitHub noreply identity, with MFA enforced on GitHub).
+- **Reviewers:** [@aggress](https://github.com/aggress) (reviews all external pull requests and releases).
+- **Approvers:** [@aggress](https://github.com/aggress) (approves every signing request, with MFA enforced on SignPath and GitHub).
+- **Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. kurrilo collects and transmits no telemetry, crash reports, or usage data.
+
+## Status & Non-Goals
+
+- **Status:** Active `0.x` development. Daily-driven on Windows 11 with PowerShell, WSL, and SSH. Breaking config changes increment the minor version; `1.0.0` marks the first stable release.
+- **Non-goals:**
+  - Not a cross-platform terminal (Windows only; macOS/Linux users already have Ghostty).
+  - No built-in SSH client, multiplexer daemon, or `tmux -CC` control mode (delegates to Windows' `ssh.exe`/`sftp.exe` and works alongside `tmux`/`herdr`/`zellij`).
+  - No telemetry, auto-updater daemon, or plugin runtime.
+
+## How It Was Built
+
+This codebase is written mostly by AI agents, directed, tested, and reviewed by Richard. Every release passes automated formatting, Clippy, unit/replay tests, `cargo-deny`, and Windows VM checks; security boundaries are documented in [docs/security-model.md](docs/security-model.md).
+
+## Documentation
+
+- [Architecture](ARCHITECTURE.md)
+- [Security Model](docs/security-model.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
+
+## Licence
+
+Dual-licensed under either [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [CRATE_NOTICES.md](CRATE_NOTICES.md).

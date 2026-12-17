@@ -1,0 +1,16 @@
+# A clean Windows has no VC++ redistributable: link the C runtime statically, so the exes need only system DLLs.
+# Microsoft's static CRT names PDBs that are not shipped; 4099 is lld-link's warning about them.
+# DEPENDENTLOADFLAG 0x800: imported DLLs come from System32 only, never a planted copy beside the exe.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/ignore:4099", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/ignore:4099", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
+
+# Ghostty's build asks git for its version from its unpacked source in target/, where git would find kurrilo's own repo
+# and a kurrilo tag at HEAD stops that build ("tagged releases must be in vX.Y.Z format"); git looks no higher than target/.
+[env]
+GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
+# libghostty-vt as `scripts/xbuild fetch` unpacks it (pinned, checked), so a plain cargo build never clones Ghostty.
+GHOSTTY_SOURCE_DIR = { value = "target/libghostty-vt-1.0.0", relative = true }
+GHOSTTY_ZIG_SYSTEM_DIR = { value = "target/libghostty-vt-1.0.0-deps", relative = true }

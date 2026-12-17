@@ -1,0 +1,12 @@
+[package]
+name = "kurrilo-vt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kurrilo-config = { path = "../config" }
+libghostty-vt.workspace = true
+regex.workspace = true

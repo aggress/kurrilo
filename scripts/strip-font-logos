@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Removes the Font Logos glyph range (U+F300..=U+F381) from SymbolsNerdFontMono-Regular.ttf.
+
+Nerd Fonts' license-audit.md lists Font Logos as unlicensed; this strips their cmap entries,
+glyf outlines, and post glyph names deterministically so no Font Logos glyph bytes ship.
+"""
+
+import struct
+import sys
+from pathlib import Path
+
+STRIP_START = 0xF300
+STRIP_END = 0xF381
+
+
+def checksum(blob: bytes) -> int:
+    pad = (-len(blob)) & 3
+    padded = blob + b"\0" * pad
+    return sum(struct.unpack(f">{len(padded) // 4}I", padded)) & 0xFFFFFFFF
+
+
+def build_cmap_fmt4(mapping: dict[int, int]) -> bytes:
+    bmp = sorted((cp, gid) for cp, gid in mapping.items() if cp <= 0xFFFF)
+    segs: list[tuple[int, int, int]] = []  # (start, end, delta)
+    for cp, gid in bmp:
+        delta = (gid - cp) & 0xFFFF
+        if segs and segs[-1][1] + 1 == cp and segs[-1][2] == delta:
+            s, _, d = segs[-1]
+            segs[-1] = (s, cp, d)
+        else:
+            segs.append((cp, cp, delta))
+    segs.append((0xFFFF, 0xFFFF, 1))
+    n = len(segs)
+    search_range = 2 * (1 << (n.bit_length() - 1))
+    entry_selector = n.bit_length() - 1
+    range_shift = 2 * n - search_range
+    ends = b"".join(struct.pack(">H", e) for _, e, _ in segs)
+    starts = b"".join(struct.pack(">H", s) for s, _, _ in segs)
+    deltas = b"".join(struct.pack(">H", d) for _, _, d in segs)
+    roffs = b"\0\0" * n
+    body = ends + b"\0\0" + starts + deltas + roffs
+    return struct.pack(">HHHHHHH", 4, 14 + len(body), 0, n * 2, search_range, entry_selector, range_shift) + body
+
+
+def build_cmap_fmt12(mapping: dict[int, int]) -> bytes:
+    items = sorted(mapping.items())
+    groups: list[tuple[int, int, int]] = []
+    for cp, gid in items:
+        if groups and groups[-1][1] + 1 == cp and groups[-1][2] + (cp - groups[-1][0]) == gid:
+            s, _, g = groups[-1]
+            groups[-1] = (s, cp, g)
+        else:
+            groups.append((cp, cp, gid))
+    body = b"".join(struct.pack(">III", s, e, g) for s, e, g in groups)
+    return struct.pack(">HHIII", 12, 0, 16 + len(body), 0, len(groups)) + body
+
+
+def read_cmap(blob: bytes) -> dict[int, int]:
+    num_sub = struct.unpack_from(">H", blob, 2)[0]
+    mapping: dict[int, int] = {}
+    for i in range(num_sub):
+        plat, enc, off = struct.unpack_from(">HHI", blob, 4 + 8 * i)
+        fmt = struct.unpack_from(">H", blob, off)[0]
+        if fmt == 12 and (plat, enc) in ((0, 4), (3, 10)):
+            n = struct.unpack_from(">I", blob, off + 12)[0]
+            for j in range(n):
+                s, e, g = struct.unpack_from(">III", blob, off + 16 + 12 * j)
+                for cp in range(s, e + 1):
+                    mapping[cp] = g + (cp - s)
+            return mapping
+    raise RuntimeError("expected a format-12 Unicode cmap subtable")
+
+
+def strip_font(path: Path) -> None:
+    data = path.read_bytes()
+    sfnt, num_tables = struct.unpack_from(">IH", data, 0)
+    tables: dict[str, bytes] = {}
+    for i in range(num_tables):
+        tag, _, off, length = struct.unpack_from(">4sIII", data, 12 + 16 * i)
+        tables[tag.decode("ascii")] = data[off : off + length]
+
+    cmap = read_cmap(tables["cmap"])
+    removed_gids = {gid for cp, gid in cmap.items() if STRIP_START <= cp <= STRIP_END}
+    if not removed_gids:
+        raise RuntimeError(f"no glyphs found in U+{STRIP_START:04X}..=U+{STRIP_END:04X}")
+
+    kept_cmap = {cp: gid for cp, gid in cmap.items() if not (STRIP_START <= cp <= STRIP_END)}
+
+    # Rebuild cmap with standard Unicode/Windows format 4 + format 12 subtables.
+    fmt4 = build_cmap_fmt4(kept_cmap)
+    fmt12 = build_cmap_fmt12(kept_cmap)
+    records = [(0, 3, fmt4), (0, 4, fmt12), (3, 1, fmt4), (3, 10, fmt12)]
+    header_len = 4 + 8 * len(records)
+    off4 = header_len
+    off12 = off4 + len(fmt4)
+    cmap_out = bytearray(struct.pack(">HH", 0, len(records)))
+    for plat, enc, sub in records:
+        cmap_out += struct.pack(">HHI", plat, enc, off4 if sub is fmt4 else off12)
+    cmap_out += fmt4 + fmt12
+    tables["cmap"] = bytes(cmap_out)
+
+    # Strip glyf outlines for removed GIDs and update loca (long format, 32-bit offsets).
+    loca_fmt = struct.unpack_from(">h", tables["head"], 50)[0]
+    if loca_fmt != 1:
+        raise RuntimeError(f"expected long loca format (1), got {loca_fmt}")
+    num_glyphs = struct.unpack_from(">H", tables["maxp"], 4)[0]
+    loca = struct.unpack_from(f">{num_glyphs + 1}I", tables["loca"], 0)
+    glyf = tables["glyf"]
+    new_glyf = bytearray()
+    new_loca: list[int] = []
+    for gid in range(num_glyphs):
+        new_loca.append(len(new_glyf))
+        if gid in removed_gids:
+            continue
+        chunk = glyf[loca[gid] : loca[gid + 1]]
+        new_glyf += chunk
+        if len(new_glyf) & 3:
+            new_glyf += b"\0" * (4 - (len(new_glyf) & 3))
+    new_loca.append(len(new_glyf))
+    tables["glyf"] = bytes(new_glyf)
+    tables["loca"] = struct.pack(f">{len(new_loca)}I", *new_loca)
+
+    # Strip post v2.0 glyph names for removed GIDs (point them to standard index 0 = .notdef).
+    post = tables["post"]
+    if struct.unpack_from(">I", post, 0)[0] == 0x00020000:
+        n_post = struct.unpack_from(">H", post, 32)[0]
+        idxs = list(struct.unpack_from(f">{n_post}H", post, 34))
+        p = 34 + 2 * n_post
+        old_names: list[bytes] = []
+        while p < len(post):
+            length = post[p]
+            p += 1
+            old_names.append(post[p : p + length])
+            p += length
+        new_names: list[bytes] = []
+        name_map: dict[bytes, int] = {}
+        for gid in range(n_post):
+            if gid in removed_gids:
+                idxs[gid] = 0
+            elif idxs[gid] >= 258:
+                nm = old_names[idxs[gid] - 258]
+                if nm not in name_map:
+                    name_map[nm] = 258 + len(new_names)
+                    new_names.append(nm)
+                idxs[gid] = name_map[nm]
+        post_out = bytearray(post[:34])
+        post_out += struct.pack(f">{n_post}H", *idxs)
+        for nm in new_names:
+            post_out.append(len(nm))
+            post_out += nm
+        tables["post"] = bytes(post_out)
+
+    # Zero head.checkSumAdjustment before assembling and computing the file checksum.
+    head = bytearray(tables["head"])
+    struct.pack_into(">I", head, 8, 0)
+    tables["head"] = bytes(head)
+
+    tags = sorted(tables.keys())
+    nt = len(tags)
+    sr = 16 * (1 << (nt.bit_length() - 1))
+    es = nt.bit_length() - 1
+    rs = 16 * nt - sr
+    out = bytearray(struct.pack(">IHHHH", sfnt, nt, sr, es, rs))
+    offset = 12 + 16 * nt
+    head_offset = 0
+    for tag in tags:
+        blob = tables[tag]
+        if tag == "head":
+            head_offset = offset
+        out += struct.pack(">4sIII", tag.encode("ascii"), checksum(blob), offset, len(blob))
+        offset += (len(blob) + 3) & ~3
+    for tag in tags:
+        blob = tables[tag]
+        out += blob
+        if len(blob) & 3:
+            out += b"\0" * (4 - (len(blob) & 3))
+
+    adj = (0xB1B0AFBA - checksum(bytes(out))) & 0xFFFFFFFF
+    struct.pack_into(">I", out, head_offset + 8, adj)
+    path.write_bytes(bytes(out))
+
+
+def verify_stripped(path: Path) -> None:
+    data = path.read_bytes()
+    _, num_tables = struct.unpack_from(">IH", data, 0)
+    tables: dict[str, bytes] = {}
+    for i in range(num_tables):
+        tag, _, off, length = struct.unpack_from(">4sIII", data, 12 + 16 * i)
+        tables[tag.decode("ascii")] = data[off : off + length]
+    cmap = read_cmap(tables["cmap"])
+    leftover = [cp for cp in cmap if STRIP_START <= cp <= STRIP_END]
+    if leftover:
+        raise RuntimeError(f"{path} still contains {len(leftover)} Font Logos glyphs")
+    if b"linux-" in tables["post"]:
+        raise RuntimeError(f"{path} post table still contains linux-* glyph names")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--check":
+        verify_stripped(Path(sys.argv[2]))
+    elif len(sys.argv) == 2:
+        strip_font(Path(sys.argv[1]))
+    else:
+        sys.exit("usage: strip-font-logos [--check] <SymbolsNerdFontMono-Regular.ttf>")

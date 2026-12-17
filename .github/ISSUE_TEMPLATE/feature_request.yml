@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a feature or change before opening a PR
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem does this solve? Check Non-goals in README.md first.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: How should it work (config keys, UX, edge cases)?
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Confirmation
+      options:
+        - label: I checked README.md Non-goals and existing issues.
+          required: true

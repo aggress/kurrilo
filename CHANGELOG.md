@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to kurrilo are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.20.0] - 2026-12-17
+
+### Added
+- `tmux` pane awareness for remote drag-in, clipboard image paste, and drag-out (multi-pane layouts, zoomed panes, status bar top/bottom, and hosts running both `herdr` and `tmux` in one SSH round-trip, with zero remote setup).
+- `tmux` DCS passthrough for OSC 6974 SSH-key status in `shell-integration/kurrilo.bash` (when `allow-passthrough on` is enabled).
+
+### Fixed
+- Active and dragged tab titles and hover close buttons now switch to dark ink on light theme backgrounds.
+
+## [0.19.0] - 2026-12-16
+
+### Added
+- Remote folder drag-out (unpacked multi-level folders or `.zip` archive) with absolute POSIX path support and live activity-line progress bar.
+- `drag-max-size` (default `1024` MB) and `drag-folder-zip` (`ask` / `always` / `never`) settings under Appearance -> File transfers.
+- Public documentation (`README.md`, `ARCHITECTURE.md`, `docs/security-model.md`, `CONTRIBUTING.md`, `SECURITY.md`, mdBook docs site).
+- `cargo-fuzz` targets for VT/OSC stream, `herdr` snapshot parser, config parser, and SSH/drag-drop parsers.
+- `#![forbid(unsafe_code)]` on `kurrilo-config`, `kurrilo-vt`, and non-Windows `kurrilo-render`.
+- Build-time stripping of unlicensed Font Logos glyphs (`U+F300`–`U+F381`) from bundled Nerd Fonts Symbols.
+
+## [0.18.9] - 2026-12-13
+
+### Fixed
+- Support base-36 alphanumeric workspace and pane IDs in `herdr` remote file drag-out and drop lookups.
+
+## [0.18.8] - 2026-12-13
+
+### Fixed
+- Read pane IDs directly from `herdr api snapshot` for remote drag-out/drop lookups.
+
+## [0.18.7] - 2026-12-13
+
+### Fixed
+- DirectWrite-measured Settings popover widths across all controls and DPI scales.
+- Display renamed destination filename on the activity line after single-file drag-drop rename.
+
+## [0.18.6] - 2026-12-13
+
+### Added
+- Single-file drag-drop rename on SSH copy when the destination path omits a trailing `/`.
+- Persistent failure notice on the activity line when remote drag-out fails.
+
+## [0.18.5] - 2026-12-12
+
+### Fixed
+- `Alt+Enter` in search copies the full unwrapped logical line across screen wraps on primary and alternate screens.
+- Fractional DPI scaling for Settings popovers.
+
+## [0.18.4] - 2026-12-12
+
+### Added
+- Tab right-click context menu (Rename, Duplicate, Close).
+- Single-tab titlebar right-click profiles and settings menu.
+- `Alt+Enter` / `Ctrl+Enter` in search to copy matched line or exact match.
+
+## [0.18.3] - 2026-12-12
+
+### Added
+- Tab drag reordering and middle-click close.
+- Security hardening (`/DEPENDENTLOADFLAG:0x800`, strict SSH/drag-drop validation) and rendering/VT performance optimizations.

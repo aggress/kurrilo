@@ -1,0 +1,6 @@
+# cargo about: the licence texts of the crates built into the Windows exe, written to
+# CRATE_NOTICES.md by `scripts/notices`. The same licences as deny.toml allows.
+accepted = ["Apache-2.0", "MIT", "Unicode-3.0"]
+targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
