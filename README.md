@@ -33,7 +33,7 @@ kurrilo detects remote [herdr](https://herdr.dev) and `tmux` sessions over SSH s
   - **Pane-aware drag-in and clipboard image paste:** drop local files or paste a clipboard image onto any visible `herdr` pane (including zoomed panes) — kurrilo queries the remote `herdr` layout, confirms the target host and pane folder, uploads via `sftp.exe`, and pastes the safely quoted path into that pane.
   - **Pane-aware drag-out:** select a filename or folder inside any `herdr` pane and drag it straight to Windows Explorer or another app; kurrilo resolves the pane's working directory (with preflight size and optional `.zip` checks) and streams it over SFTP.
   - **Zoomed and split panes:** handles active/zoomed workspaces and multi-pane layouts without needing `tmux -CC` control mode.
-  - **Remote `herdr` requirement:** `herdr` **0.9.5+** (protocol 22) installed on the remote `PATH` (or `~/.local/bin/herdr`), since kurrilo runs `herdr api snapshot` and `herdr pane read` over your SSH login.
+  - **Remote `herdr` requirement:** `herdr` **0.9.5** (or a later version that still speaks protocol 22) installed on the remote `PATH` (or `~/.local/bin/herdr`), since kurrilo runs `herdr api snapshot` and `herdr pane read` over your SSH login.
 - **`tmux`:**
   - Supports pane-aware remote drag-in, clipboard image paste, and drag-out across splits and zoomed windows in the same way.
   - Add `set -g allow-passthrough on` to `~/.tmux.conf` so kurrilo's OSC 6974 prompt/path updates pass through `tmux`.
@@ -158,11 +158,8 @@ On native Windows with MSVC Build Tools, unpack `libghostty-vt` via `scripts/xbu
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+Releases are currently unsigned; we will apply for free signing from [SignPath Foundation](https://signpath.org/) once the project has the track record it asks for.
 
-- **Authors / committers:** [@aggress](https://github.com/aggress) (maintainer; repository commits made via maintainer-controlled automation carry `@aggress`'s GitHub noreply identity, with MFA enforced on GitHub).
-- **Reviewers:** [@aggress](https://github.com/aggress) (reviews all external pull requests and releases).
-- **Approvers:** [@aggress](https://github.com/aggress) (approves every signing request, with MFA enforced on SignPath and GitHub).
 - **Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. kurrilo collects and transmits no telemetry, crash reports, or usage data.
 
 ## Status & Non-Goals
