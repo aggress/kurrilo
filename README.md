@@ -1,5 +1,9 @@
 # kurrilo
 
+[![CI](https://github.com/aggress/kurrilo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aggress/kurrilo/actions/workflows/ci.yml)
+[![Licence](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
+[![Release](https://img.shields.io/github/v/release/aggress/kurrilo)](https://github.com/aggress/kurrilo/releases/latest)
+
 A fast, native Windows terminal emulator in Rust powered by `libghostty-vt`, bundled Microsoft ConPTY, and Direct3D 11.
 
 ![kurrilo demo](docs/media/hero.gif)
@@ -20,6 +24,20 @@ A fast, native Windows terminal emulator in Rust powered by `libghostty-vt`, bun
   - Regex & literal scrollback search (`Ctrl+Shift+F`) with `Alt+Enter` full logical-line copy across screen wraps.
   - Safe local and remote SSH/SFTP drag-in & drag-out (including optional `tmux` and `herdr` pane awareness) with confirmation dialogs.
   - Optional local-only control pipe (`kurrilo-ctl`) and OSC 7501 status activity line.
+
+## Works with herdr and tmux
+
+kurrilo detects remote [herdr](https://herdr.dev) and `tmux` sessions over SSH so file transfers target the exact pane under your cursor rather than the outer SSH shell:
+
+- **[herdr](https://herdr.dev) (deepest integration):**
+  - **Pane-aware drag-in and clipboard image paste:** drop local files or paste a clipboard image onto any visible `herdr` pane (including zoomed panes) — kurrilo queries the remote `herdr` layout, confirms the target host and pane folder, uploads via `sftp.exe`, and pastes the safely quoted path into that pane.
+  - **Pane-aware drag-out:** select a filename or folder inside any `herdr` pane and drag it straight to Windows Explorer or another app; kurrilo resolves the pane's working directory (with preflight size and optional `.zip` checks) and streams it over SFTP.
+  - **Zoomed and split panes:** handles active/zoomed workspaces and multi-pane layouts without needing `tmux -CC` control mode.
+  - **Remote `herdr` requirement:** `herdr` **0.9.5+** (protocol 22) installed on the remote `PATH` (or `~/.local/bin/herdr`), since kurrilo runs `herdr api snapshot` and `herdr pane read` over your SSH login.
+- **`tmux`:**
+  - Supports pane-aware remote drag-in, clipboard image paste, and drag-out across splits and zoomed windows in the same way.
+  - Add `set -g allow-passthrough on` to `~/.tmux.conf` so kurrilo's OSC 6974 prompt/path updates pass through `tmux`.
+- **Remote host requirements:** Windows' built-in `ssh.exe`/`sftp.exe` on the client, a POSIX `sh` plus `herdr` or `tmux` on the remote host, and `shell-integration/kurrilo.bash` sourced in your remote shell for OSC 7/133/6974 reporting.
 
 ## Try It in One Minute
 
