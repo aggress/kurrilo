@@ -80,7 +80,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\demo.ps1 -Theme "
 
 ## Install
 
-Requires **Windows 10 22H2+** or **Windows 11** (x64 or ARM64).
+Tested on **Windows 11 (x64, 24H2 build 26100)** only; other Windows versions (and ARM64) are untested.
 
 ### 1. Portable Zip (GitHub Releases)
 

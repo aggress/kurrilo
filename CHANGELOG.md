@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-19
+
+*(Note: `v0.21.0` was tagged without a published GitHub Release after `CRATE_NOTICES.md` tripped CI's freshness check; `v0.21.1` carries all `v0.21.0` changes plus the packaging updates below.)*
+
+### Added
+- Unsigned x64 MSIX packaging (`packaging/msix/AppxManifest.xml.in`, `scripts/msix-pack`, `MakeAppx.exe` CI job, `MinVersion="10.0.22000.0"` Windows 11 x64) for Microsoft Store submission (`K-103`).
+- `PRIVACY.md` (zero telemetry / zero background network requests) and explicit Windows 11 (x64, 24H2 build 26100) tested-platform statement in `README.md`.
+- Pre-release + tag-gated release promotion workflow (`.github/workflows/promote-release.yml`, `scripts/promote-release`) so releases are promoted to `latest` only after `scripts/release-gate` passes on the CI-built zip and MSIX (`A-242`).
+
+### Fixed
+- Refreshed `CRATE_NOTICES.md` for `0.21.1` so `scripts/notices --check` passes in Release CI.
+
 ## [0.21.0] - 2026-12-19
 
 ### Added

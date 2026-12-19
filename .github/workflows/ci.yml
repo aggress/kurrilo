@@ -65,6 +65,8 @@ jobs:
         run: |
           cargo run --locked --quiet --example config_docs -p kurrilo-config > /tmp/configuration.md
           diff -u docs-site/src/configuration.md /tmp/configuration.md
+      - name: Check release promotion guard
+        run: python3 scripts/promote-release --self-test
 
   supply-chain:
     runs-on: ubuntu-latest

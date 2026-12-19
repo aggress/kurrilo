@@ -58,8 +58,34 @@ jobs:
           name: sbom
           path: dist/kurrilo.cdx.json
 
+  msix:
+    needs: [build]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kurrilo-x64
+          path: dist
+      - name: Pack unsigned x64 MSIX with MakeAppx.exe
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist\kurrilo-*-x64.zip | Select-Object -First 1
+          if (-not $zip) { throw "kurrilo-*-x64.zip not found" }
+          $ver = ($zip.BaseName -replace '^kurrilo-(.+)-x64$', '$1')
+          python scripts/msix-pack --from-zip $zip.FullName --stage-dir msix-stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\MakeAppx.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $makeappx) { throw "MakeAppx.exe not found" }
+          & $makeappx.FullName pack /d msix-stage /p "dist\kurrilo-$ver-x64.msix" /o
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kurrilo-x64-msix
+          path: dist/kurrilo-*-x64.msix
+
   publish:
-    needs: [build, sbom]
+    needs: [build, sbom, msix]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -74,20 +100,22 @@ jobs:
       - name: Write SHA256SUMS
         run: |
           cd dist
-          sha256sum kurrilo-*.zip kurrilo.cdx.json > SHA256SUMS
+          sha256sum kurrilo-*.zip kurrilo-*-x64.msix kurrilo.cdx.json > SHA256SUMS
           cat SHA256SUMS
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/kurrilo-*.zip
+            dist/kurrilo-*-x64.msix
             dist/kurrilo.cdx.json
             dist/SHA256SUMS
-      - name: Create draft release, upload assets, and publish
+      - name: Create prerelease and upload assets (promoted via released/v* tag after release-gate PASS)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" --draft --verify-tag --generate-notes --title "$TAG" \
-            dist/kurrilo-*.zip dist/kurrilo.cdx.json dist/SHA256SUMS
-          gh release edit "$TAG" --draft=false
+          printf '%s\n\nTested on Windows 11 (x64, 24H2 build 26100) only; other Windows versions are untested.\narm64: built, not gate-tested (winrig is x64).\n' \
+            "> **Release test pending:** not yet the latest release." > "$RUNNER_TEMP/pending-notes.md"
+          gh release create "$TAG" --prerelease --verify-tag --generate-notes --notes-file "$RUNNER_TEMP/pending-notes.md" --title "$TAG" \
+            dist/kurrilo-*.zip dist/kurrilo-*-x64.msix dist/kurrilo.cdx.json dist/SHA256SUMS

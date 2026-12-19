@@ -1,0 +1,39 @@
+name: Promote Release
+
+on:
+  push:
+    tags:
+      - "released/v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Verify prerelease, commit match, and promote to latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${PROMOTE_TAG#released/}"
+          RELEASE_COMMIT=$(git rev-parse "${RELEASE_TAG}^{commit}")
+          PROMOTE_COMMIT=$(git rev-parse "${PROMOTE_TAG}^{commit}")
+          git for-each-ref "refs/tags/${PROMOTE_TAG}" --format='%(contents)' > "$RUNNER_TEMP/tag-msg.txt"
+          IS_PRERELEASE=$(gh release view "$RELEASE_TAG" --json isPrerelease --jq '.isPrerelease')
+          gh release view "$RELEASE_TAG" --json body --jq '.body' > "$RUNNER_TEMP/body-in.md"
+          python3 scripts/promote-release \
+            --release-tag "$RELEASE_TAG" \
+            --release-commit "$RELEASE_COMMIT" \
+            --promote-commit "$PROMOTE_COMMIT" \
+            --tag-message-file "$RUNNER_TEMP/tag-msg.txt" \
+            --body-in "$RUNNER_TEMP/body-in.md" \
+            --body-out "$RUNNER_TEMP/body-out.md" \
+            --is-prerelease "$IS_PRERELEASE"
+          gh release edit "$RELEASE_TAG" --prerelease=false --latest --notes-file "$RUNNER_TEMP/body-out.md"

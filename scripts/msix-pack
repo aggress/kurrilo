@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Build an unsigned x64 MSIX package for kurrilo (K-103 / A-240).
+
+Generates metadata-stripped Store icon PNGs from assets/kurrilo.svg, renders
+packaging/msix/AppxManifest.xml.in with Cargo.toml's version, writes a valid
+OPC AppxBlockMap.xml and [Content_Types].xml, and packs into target/kurrilo-<ver>-x64.msix.
+
+Usage:
+  ./scripts/msix-pack [--from-zip PATH] [--stage-dir DIR | --out PATH]
+"""
+import argparse, base64, hashlib, os, re, struct, sys, xml.etree.ElementTree as ET, zipfile, zlib
+from pathlib import Path, PurePosixPath
+from xml.sax.saxutils import quoteattr
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD = ROOT / "target/x86_64-pc-windows-msvc/release"
+MANIFEST_IN = ROOT / "packaging/msix/AppxManifest.xml.in"
+BLOCK_SIZE = 65536
+FIXED_DATE = (2026, 1, 1, 0, 0, 0)
+
+
+def workspace_version() -> str:
+    txt = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"', txt)
+    if not m:
+        sys.exit("msix-pack: could not find workspace version in Cargo.toml")
+    return m.group(1)
+
+
+def render_png(width: int, height: int, rgba: bytes) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\0" + rgba[y * width * 4 : (y + 1) * width * 4] for y in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def generate_store_assets() -> dict[str, bytes]:
+    """Render the 4 Store PNG assets directly from assets/kurrilo.svg via scripts/logo's renderer."""
+    # Import functions from scripts/logo without running its top-level ICO write.
+    src = (ROOT / "scripts/logo").read_text(encoding="utf-8")
+    cut = src.index("\nlayers = shapes(")
+    ns: dict = {"__file__": str(ROOT / "scripts/logo")}
+    exec(compile(src[:cut], str(ROOT / "scripts/logo"), "exec"), ns)
+    layers = ns["shapes"](ET.parse(ROOT / "assets/kurrilo.svg").getroot())
+    draw = ns["draw"]
+
+    out: dict[str, bytes] = {}
+    sq150 = b""
+    for name, sz in [("StoreLogo.png", 50), ("Square44x44Logo.png", 44), ("Square150x150Logo.png", 150)]:
+        px = bytes(draw(layers, sz, 4 if sz > 64 else 8))
+        if sz == 150:
+            sq150 = px
+        out[f"Assets/{name}"] = render_png(sz, sz, px)
+
+    # Wide310x150Logo.png: center the 150x150 icon on a 310x150 transparent canvas.
+    wide = bytearray(310 * 150 * 4)
+    x_off = (310 - 150) // 2
+    for y in range(150):
+        src_row = sq150[y * 150 * 4 : (y + 1) * 150 * 4]
+        dst_off = (y * 310 + x_off) * 4
+        wide[dst_off : dst_off + 150 * 4] = src_row
+    out["Assets/Wide310x150Logo.png"] = render_png(310, 150, bytes(wide))
+
+    # Verify every PNG has only IHDR/IDAT/IEND chunks.
+    for path, data in out.items():
+        pos, chunks = 8, set()
+        while pos < len(data):
+            ln = struct.unpack(">I", data[pos : pos + 4])[0]
+            chunks.add(data[pos + 4 : pos + 8].decode())
+            pos += 12 + ln
+        assert chunks == {"IHDR", "IDAT", "IEND"}, f"Unexpected PNG chunks in {path}: {chunks}"
+    return out
+
+
+def collect_payload(ver: str, from_zip: Path | None = None) -> list[tuple[str, bytes]]:
+    manifest_xml = MANIFEST_IN.read_text(encoding="utf-8").replace("@VERSION@", f"{ver}.0")
+    ET.fromstring(manifest_xml)  # validate XML well-formedness
+    items: list[tuple[str, bytes]] = [("AppxManifest.xml", manifest_xml.encode("utf-8"))]
+
+    for name, data in sorted(generate_store_assets().items()):
+        items.append((name, data))
+
+    if from_zip is not None:
+        seen = {name.lower() for name, _ in items}
+        with zipfile.ZipFile(from_zip, "r") as zf:
+            for info in sorted(zf.infolist(), key=lambda i: i.filename):
+                if info.is_dir():
+                    continue
+                if "\\" in info.filename:
+                    sys.exit(f"msix-pack: unsafe backslash in zip entry {info.filename!r}")
+                rel = info.filename.removeprefix("kurrilo/")
+                p = PurePosixPath(rel)
+                if not rel or p.is_absolute() or any(part in ("", ".", "..") for part in p.parts):
+                    sys.exit(f"msix-pack: unsafe zip entry path {info.filename!r}")
+                if rel.startswith("examples/"):
+                    continue
+                if rel.lower() in seen:
+                    sys.exit(f"msix-pack: zip entry collides with staged file {rel!r}")
+                seen.add(rel.lower())
+                items.append((rel, zf.read(info)))
+        return items
+
+    for rel in ["kurrilo.exe", "kurrilo-ctl.exe", "conpty.dll", "OpenConsole.exe"]:
+        p = BUILD / rel
+        if not p.is_file():
+            sys.exit(f"msix-pack: missing {p} (run scripts/xbuild first)")
+        items.append((rel, p.read_bytes()))
+
+    fonts_dir = BUILD / "fonts"
+    if not fonts_dir.is_dir():
+        sys.exit(f"msix-pack: missing {fonts_dir}")
+    for p in sorted(fonts_dir.rglob("*")):
+        if p.is_file():
+            items.append((f"fonts/{p.relative_to(fonts_dir).as_posix()}", p.read_bytes()))
+
+    for doc in ["THIRD_PARTY_NOTICES.md", "CRATE_NOTICES.md", "LICENSE-MIT", "LICENSE-APACHE"]:
+        p = ROOT / doc
+        if p.is_file():
+            items.append((doc, p.read_bytes()))
+    return items
+
+
+def build_block_map(items: list[tuple[str, bytes]]) -> bytes:
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+        '<BlockMap xmlns="http://schemas.microsoft.com/appx/2010/blockmap" HashMethod="http://www.w3.org/2001/04/xmlenc#sha256">',
+    ]
+    for zip_name, data in items:
+        win_name = quoteattr(zip_name.replace("/", "\\"))
+        lfh_size = 30 + len(zip_name.encode("utf-8"))
+        lines.append(f'  <File Name={win_name} Size="{len(data)}" LfhSize="{lfh_size}">')
+        for off in range(0, len(data), BLOCK_SIZE):
+            h = base64.b64encode(hashlib.sha256(data[off : off + BLOCK_SIZE]).digest()).decode()
+            lines.append(f'    <Block Hash="{h}"/>')
+        lines.append("  </File>")
+    lines.append("</BlockMap>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def build_content_types(items: list[tuple[str, bytes]]) -> bytes:
+    exts = sorted({Path(n).suffix.lstrip(".").lower() for n, _ in items if Path(n).suffix})
+    mime = {
+        "png": "image/png",
+        "xml": "application/xml",
+        "exe": "application/x-msdownload",
+        "dll": "application/x-msdownload",
+        "ttf": "application/octet-stream",
+        "otf": "application/octet-stream",
+        "md": "text/plain",
+    }
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+    ]
+    for ext in exts:
+        lines.append(f'  <Default Extension="{ext}" ContentType="{mime.get(ext, "application/octet-stream")}"/>')
+    for name, _ in items:
+        if not Path(name).suffix:
+            lines.append(f'  <Override PartName={quoteattr("/" + name)} ContentType="text/plain"/>')
+    lines.append('  <Override PartName="/AppxManifest.xml" ContentType="application/vnd.ms-appx.manifest+xml"/>')
+    lines.append('  <Override PartName="/AppxBlockMap.xml" ContentType="application/vnd.ms-appx.blockmap+xml"/>')
+    lines.append("</Types>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--from-zip", type=Path, help="Read binaries/fonts/notices from a portable kurrilo-<ver>-x64.zip")
+    ap.add_argument("--stage-dir", type=Path, help="Write staged payload directory (for MakeAppx.exe) instead of packing")
+    ap.add_argument("--out", help="Output .msix path")
+    args = ap.parse_args()
+
+    ver = workspace_version()
+    payload = collect_payload(ver, from_zip=args.from_zip)
+
+    if args.stage_dir is not None:
+        stage_root = args.stage_dir.resolve()
+        stage_root.mkdir(parents=True, exist_ok=True)
+        for rel, data in payload:
+            dst = (stage_root / rel).resolve()
+            if not dst.is_relative_to(stage_root):
+                sys.exit(f"msix-pack: staged path escapes stage_dir: {rel!r}")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+        print(f"staged {len(payload)} files into {stage_root}")
+        return
+
+    out_path = Path(args.out) if args.out else ROOT / "target" / f"kurrilo-{ver}-x64.msix"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    block_map = build_block_map(payload)
+    content_types = build_content_types(payload)
+
+    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for name, data in payload + [("AppxBlockMap.xml", block_map), ("[Content_Types].xml", content_types)]:
+            zi = zipfile.ZipInfo(name, date_time=FIXED_DATE)
+            zi.compress_type = zipfile.ZIP_STORED
+            zf.writestr(zi, data)
+
+    sha = hashlib.sha256(out_path.read_bytes()).hexdigest()
+    print(f"wrote {out_path} ({out_path.stat().st_size / (1024*1024):.2f} MiB, {len(payload)} payload files, sha256 {sha[:16]})")
+
+
+if __name__ == "__main__":
+    main()
