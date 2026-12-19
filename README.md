@@ -52,7 +52,7 @@ kurrilo detects remote [herdr](https://herdr.dev) and `tmux` sessions over SSH s
 - **`tmux`:**
   - Supports pane-aware remote drag-in, clipboard image paste, and drag-out across splits and zoomed windows in the same way.
   - Add `set -g allow-passthrough on` to `~/.tmux.conf` so kurrilo's OSC 6974 prompt/path updates pass through `tmux`.
-- **Remote host requirements:** Windows' built-in `ssh.exe`/`sftp.exe` on the client, a POSIX `sh` plus `herdr` or `tmux` on the remote host, and `shell-integration/kurrilo.bash` sourced in your remote shell for OSC 7/133/6974 reporting.
+- **Remote host requirements:** Windows' built-in `ssh.exe`/`sftp.exe` on the client, a POSIX `sh` plus `herdr` or `tmux` on the remote host, and `shell-integration/kurrilo.bash` sourced in your remote `~/.bashrc` for OSC 7/133/6974 reporting. See the **[File Dragging & Remote Setup guide](docs-site/src/file-dragging.md)** for the `~/.bashrc` snippet, what `kurrilo.bash` does, and exact drag-in / `Shift`+double-click drag-out instructions.
 
 ## Try It in One Minute
 
