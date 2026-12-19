@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Settings sidebar footer hover pill around the crane logo and version number now uses symmetric 8 DIP horizontal padding and measures the version with its drawn text format.
+
 ## [0.22.0] - 2026-12-19
 
 ### Added

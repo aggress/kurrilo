@@ -1587,26 +1587,29 @@ impl Renderer {
             );
 
             let version = concat!("v", env!("CARGO_PKG_VERSION"));
-            let ver_w = self.measure(version, &f[8]).ceil();
+            let ver_w = self.measure(version, &f[4]).ceil();
             let logo_lit = view.hovered == Some(settings::Spot::Logo);
-            if logo_lit {
-                let lr = l.logo_rect();
-                self.fill_round(
-                    [lr[0] + 4.0 * d, lr[1] + 5.0 * d, lr[2], lr[3] - 5.0 * d],
-                    6.0 * d,
-                    hover_bg,
-                );
-            }
             let mut logo = self.logo.borrow_mut();
             if logo.is_none() {
                 *logo = self.logo(16.0 * d).ok();
             }
+            let pad = (8.0 * d).round();
+            let gap = (6.0 * d).round();
+            let icon_w = logo
+                .as_ref()
+                .map_or((16.0 * d).round(), |b| b.GetPixelSize().width as f32);
+            let text_right = right - pad;
+            let icon_left = (text_right - ver_w - gap - icon_w).round();
+            if logo_lit {
+                self.fill_round(
+                    [(icon_left - pad).max(left), top + 5.0 * d, right, bottom - 5.0 * d],
+                    6.0 * d,
+                    hover_bg,
+                );
+            }
             if let Some(bitmap) = &*logo {
                 let size = bitmap.GetPixelSize();
-                let at = [
-                    (right - ver_w - 6.0 * d - size.width as f32).round(),
-                    (top + (bottom - top - size.height as f32) / 2.0).round(),
-                ];
+                let at = [icon_left, (top + (bottom - top - size.height as f32) / 2.0).round()];
                 self.d2d.DrawImage(
                     bitmap,
                     Some(std::ptr::from_ref(&at).cast()),
@@ -1618,7 +1621,7 @@ impl Renderer {
             self.text(
                 version,
                 &f[4],
-                [right - ver_w - 16.0 * d, top, right, bottom],
+                [text_right - ver_w - 4.0 * d, top, text_right, bottom],
                 if logo_lit { accent } else { ink_muted },
             );
             if logo_lit {
