@@ -23,6 +23,13 @@ An empty value (`key =`) resets a key to its default.
 | **Font** | `font-family = JetBrains Mono` | An installed font's name. Leave it blank to use JetBrains Mono, which comes with kurrilo |
 | **Size** | `font-size = 13` | In points; 13 here is Ghostty's 13 on a Mac |
 
+### Tab bar
+
+| Setting | Default | Description |
+|---|---|---|
+| **Tab bar font** | `tab-bar-font-family = Segoe UI` | An installed font's name for tab titles. Leave blank for Segoe UI |
+| **Tab bar text colour** | `tab-bar-text-color = ` | #RRGGBB; empty for automatic contrast |
+
 ### Selection
 
 | Setting | Default | Description |
@@ -99,6 +106,13 @@ An empty value (`key =`) resets a key to its default.
 | **Left of the line** | `activity-line-left = needs-you` |  |
 | **Middle of the line** | `activity-line-middle = none` |  |
 | **Right of the line** | `activity-line-right = none` |  |
+
+### Appearance
+
+| Setting | Default | Description |
+|---|---|---|
+| **Font** | `activity-line-font-family = Segoe UI` | An installed font's name for the activity bar. Leave blank for Segoe UI |
+| **Text colour** | `activity-line-text-color = ` | #RRGGBB; empty for default white |
 
 ## Appearance (`config`)
 

@@ -146,8 +146,10 @@ pub struct Settings {
     /// For the terminal's window to show.
     pub warnings: Vec<String>,
     /// The installed fixed-width fonts, read when the font picker first opens.
-    /// Cached installed fixed-width font names for the font picker.
+    /// Cached installed fixed-width font names for the terminal font picker.
     fonts: Option<Vec<String>>,
+    /// Cached installed font names for the tab-bar and activity-line font pickers.
+    ui_fonts: Option<Vec<String>>,
     /// Built-in and user `themes\` entries loaded when the theme picker opens.
     themes: Vec<kurrilo_config::themes::ThemeSwatch>,
     /// The scrollbar's thumb is dragged, held this far below its top.
@@ -252,6 +254,7 @@ impl Settings {
             problem: None,
             hovered: None,
             fonts: None,
+            ui_fonts: None,
             themes: Vec::new(),
             grab: None,
             theme_grab: None,
@@ -648,9 +651,30 @@ impl Settings {
             return;
         }
         let typed = open.field.text.to_lowercase();
-        let fonts = self.fonts.get_or_insert_with(|| self.renderer.fixed_width_fonts());
-        let shown = std::iter::once(DEFAULT_FONT.to_string())
-            .chain(fonts.iter().filter(|f| f.to_lowercase().contains(&typed)).cloned())
+        let ui = matches!(
+            self.groups[g].rows[r].change,
+            kurrilo_config::settings::Change::Key("tab-bar-font-family" | "activity-line-font-family")
+        );
+        let (default_label, skip_name, fonts) = if ui {
+            (
+                "Default (Segoe UI)",
+                "Segoe UI",
+                self.ui_fonts.get_or_insert_with(|| self.renderer.installed_fonts()),
+            )
+        } else {
+            (
+                DEFAULT_FONT,
+                "JetBrains Mono",
+                self.fonts.get_or_insert_with(|| self.renderer.fixed_width_fonts()),
+            )
+        };
+        let shown = std::iter::once(default_label.to_string())
+            .chain(
+                fonts
+                    .iter()
+                    .filter(|f| !f.eq_ignore_ascii_case(skip_name) && f.to_lowercase().contains(&typed))
+                    .cloned(),
+            )
             .take(FONTS)
             .collect();
         self.groups[g].rows[r].control = Control::Font(shown);

@@ -44,9 +44,17 @@ pub struct Config {
     pub desktop_notifications: bool,
     /// Programs' progress (OSC 9;4) on the activity line.
     pub activity_progress: bool,
+    /// Font family for tab names (`tab-bar-font-family`); `None` means Segoe UI.
+    pub tab_bar_font_family: Option<String>,
+    /// Text colour for tab names (`tab-bar-text-color`); `None` means automatic contrast ink.
+    pub tab_bar_text_color: Option<Rgb>,
     /// The activity line sits under the tabs rather than at the window's foot.
     pub activity_line_top: bool,
     pub activity_line_show: line::Show,
+    /// Font family for the activity line (`activity-line-font-family`); `None` means Segoe UI.
+    pub activity_line_font_family: Option<String>,
+    /// Text colour for the activity line (`activity-line-text-color`); `None` means white.
+    pub activity_line_text_color: Option<Rgb>,
     /// A click on the line being typed at a prompt moves the cursor there (Ghostty's `cursor-click-to-move`).
     pub cursor_click_to_move: bool,
     /// Letting go of the mouse copies the selection to the clipboard (Ghostty's `copy-on-select`); on by default here.
@@ -153,9 +161,13 @@ impl Default for Config {
             control_allow: control::LIST | control::READ,
             quick_key: None,
             quick: quick::Quick::default(),
+            tab_bar_font_family: None,
+            tab_bar_text_color: None,
             activity_progress: true,
             activity_line_top: false,
             activity_line_show: line::Show::Needed,
+            activity_line_font_family: None,
+            activity_line_text_color: None,
             software_drawing: false,
             activity_line: [vec![line::Item::NeedsYou], Vec::new(), Vec::new()],
             working_directory: None,
@@ -563,9 +575,13 @@ impl Config {
                 "drag-folder-zip" => self.drag_folder_zip = default.drag_folder_zip,
                 "control-api" => self.control_api = default.control_api,
                 "control-allow" => self.control_allow = default.control_allow,
+                "tab-bar-font-family" => self.tab_bar_font_family = None,
+                "tab-bar-text-color" => self.tab_bar_text_color = None,
                 "activity-progress" => self.activity_progress = default.activity_progress,
                 "activity-line" => self.activity_line_top = default.activity_line_top,
                 "activity-line-show" => self.activity_line_show = default.activity_line_show,
+                "activity-line-font-family" => self.activity_line_font_family = None,
+                "activity-line-text-color" => self.activity_line_text_color = None,
                 "gpu" => self.software_drawing = default.software_drawing,
                 key if LINE_KEYS.contains(&key) => {
                     let i = LINE_KEYS.iter().position(|k| *k == key).unwrap();
@@ -662,7 +678,17 @@ impl Config {
                     }
                     _ => Err("expected `auto` or `software`"),
                 },
+                "tab-bar-font-family" => {
+                    self.tab_bar_font_family = Some(value.into());
+                    Ok(())
+                }
+                "tab-bar-text-color" => colour(value).map(|c| self.tab_bar_text_color = Some(c)),
                 "activity-line-show" => line::show(value).map(|s| self.activity_line_show = s),
+                "activity-line-font-family" => {
+                    self.activity_line_font_family = Some(value.into());
+                    Ok(())
+                }
+                "activity-line-text-color" => colour(value).map(|c| self.activity_line_text_color = Some(c)),
                 key if LINE_KEYS.contains(&key) => match line::items(value) {
                     Ok(items) => {
                         self.activity_line[LINE_KEYS.iter().position(|k| *k == key).unwrap()] = items;
@@ -1287,5 +1313,48 @@ mod tests {
         let (cfg, w) = load_files(&[("/c/config", "drag-folder-zip = bogus\n")]);
         assert_eq!(cfg.drag_folder_zip, DragFolderZip::Ask);
         assert_eq!(w.len(), 1);
+    }
+
+    #[test]
+    fn chrome_font_and_text_color_parse_and_reset() {
+        let def = Config::default();
+        assert_eq!(def.tab_bar_font_family, None);
+        assert_eq!(def.tab_bar_text_color, None);
+        assert_eq!(def.activity_line_font_family, None);
+        assert_eq!(def.activity_line_text_color, None);
+
+        let (cfg, w) = load_files(&[(
+            "/c/config",
+            "tab-bar-font-family = \"JetBrains Mono\"\n\
+             tab-bar-text-color = #88ccff\n\
+             activity-line-font-family = Consolas\n\
+             activity-line-text-color = #ffd166\n",
+        )]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(cfg.tab_bar_font_family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(cfg.tab_bar_text_color, Some([0x88, 0xCC, 0xFF]));
+        assert_eq!(cfg.activity_line_font_family.as_deref(), Some("Consolas"));
+        assert_eq!(cfg.activity_line_text_color, Some([0xFF, 0xD1, 0x66]));
+
+        let (cfg, w) = load_files(&[(
+            "/c/config",
+            "tab-bar-font-family = Consolas\ntab-bar-font-family =\n\
+             tab-bar-text-color = #112233\ntab-bar-text-color =\n\
+             activity-line-font-family = Consolas\nactivity-line-font-family =\n\
+             activity-line-text-color = #445566\nactivity-line-text-color =\n",
+        )]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(cfg.tab_bar_font_family, None);
+        assert_eq!(cfg.tab_bar_text_color, None);
+        assert_eq!(cfg.activity_line_font_family, None);
+        assert_eq!(cfg.activity_line_text_color, None);
+
+        let (cfg, w) = load_files(&[(
+            "/c/config",
+            "tab-bar-text-color = notacolour\nactivity-line-text-color = #12345\n",
+        )]);
+        assert_eq!(cfg.tab_bar_text_color, None);
+        assert_eq!(cfg.activity_line_text_color, None);
+        assert_eq!(w.len(), 2);
     }
 }

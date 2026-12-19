@@ -363,6 +363,29 @@ pub fn groups(page: Page, config: &Config, files: &Files) -> Vec<Group> {
                 ],
             ),
             group(
+                "Tab bar",
+                vec![
+                    Row {
+                        control: Control::Font(Vec::new()),
+                        ..text_row(
+                            "tab-bar-font-family",
+                            "Tab bar font",
+                            "An installed font's name for tab titles. Leave blank for Segoe UI",
+                            config
+                                .tab_bar_font_family
+                                .clone()
+                                .unwrap_or_else(|| "Segoe UI".into()),
+                        )
+                    },
+                    text_row(
+                        "tab-bar-text-color",
+                        "Tab bar text colour",
+                        "#RRGGBB; empty for automatic contrast",
+                        config.tab_bar_text_color.map_or(String::new(), hex),
+                    ),
+                ],
+            ),
+            group(
                 "Selection",
                 vec![
                     toggle(
@@ -462,52 +485,77 @@ pub fn groups(page: Page, config: &Config, files: &Files) -> Vec<Group> {
                 .collect();
             vec![group("Shortcuts", rows)]
         }
-        Page::ActivityLine => vec![group(
-            "Place",
-            vec![
-                Row {
-                    label: "Show".into(),
-                    about: "When needed: only while a tab needs you. Always: all the time".into(),
-                    line: format!("activity-line-show = {}", SHOW[config.activity_line_show as usize]),
-                    control: Control::Choice(
-                        vec!["When needed".into(), "Always".into(), "Never".into()],
-                        config.activity_line_show as usize,
+        Page::ActivityLine => vec![
+            group(
+                "Place",
+                vec![
+                    Row {
+                        label: "Show".into(),
+                        about: "When needed: only while a tab needs you. Always: all the time".into(),
+                        line: format!("activity-line-show = {}", SHOW[config.activity_line_show as usize]),
+                        control: Control::Choice(
+                            vec!["When needed".into(), "Always".into(), "Never".into()],
+                            config.activity_line_show as usize,
+                        ),
+                        set: edit::get(text, "activity-line-show").is_some(),
+                        change: Change::Choice("activity-line-show", SHOW.map(|s| Some(s.into())).to_vec()),
+                    },
+                    Row {
+                        label: "Where".into(),
+                        about: "Under the tabs or at the window's foot".into(),
+                        line: format!(
+                            "activity-line = {}",
+                            if config.activity_line_top { "top" } else { "bottom" }
+                        ),
+                        control: Control::Choice(
+                            vec!["Top".into(), "Bottom".into()],
+                            usize::from(!config.activity_line_top),
+                        ),
+                        set: edit::get(text, "activity-line").is_some(),
+                        change: Change::Choice("activity-line", vec![Some("top".into()), Some("bottom".into())]),
+                    },
+                ]
+                .into_iter()
+                .chain(
+                    LINE_KEYS
+                        .iter()
+                        .zip(&config.activity_line)
+                        .zip(["Left", "Middle", "Right"])
+                        .map(|((key, part), side)| Row {
+                            label: format!("{side} of the line"),
+                            about: String::new(),
+                            line: format!("{key} = {}", line::text(part)),
+                            control: Control::Parts,
+                            set: edit::get(text, key).is_some(),
+                            change: Change::Key(key),
+                        }),
+                )
+                .collect(),
+            ),
+            group(
+                "Appearance",
+                vec![
+                    Row {
+                        control: Control::Font(Vec::new()),
+                        ..text_row(
+                            "activity-line-font-family",
+                            "Font",
+                            "An installed font's name for the activity bar. Leave blank for Segoe UI",
+                            config
+                                .activity_line_font_family
+                                .clone()
+                                .unwrap_or_else(|| "Segoe UI".into()),
+                        )
+                    },
+                    text_row(
+                        "activity-line-text-color",
+                        "Text colour",
+                        "#RRGGBB; empty for default white",
+                        config.activity_line_text_color.map_or(String::new(), hex),
                     ),
-                    set: edit::get(text, "activity-line-show").is_some(),
-                    change: Change::Choice("activity-line-show", SHOW.map(|s| Some(s.into())).to_vec()),
-                },
-                Row {
-                    label: "Where".into(),
-                    about: "Under the tabs or at the window's foot".into(),
-                    line: format!(
-                        "activity-line = {}",
-                        if config.activity_line_top { "top" } else { "bottom" }
-                    ),
-                    control: Control::Choice(
-                        vec!["Top".into(), "Bottom".into()],
-                        usize::from(!config.activity_line_top),
-                    ),
-                    set: edit::get(text, "activity-line").is_some(),
-                    change: Change::Choice("activity-line", vec![Some("top".into()), Some("bottom".into())]),
-                },
-            ]
-            .into_iter()
-            .chain(
-                LINE_KEYS
-                    .iter()
-                    .zip(&config.activity_line)
-                    .zip(["Left", "Middle", "Right"])
-                    .map(|((key, part), side)| Row {
-                        label: format!("{side} of the line"),
-                        about: String::new(),
-                        line: format!("{key} = {}", line::text(part)),
-                        control: Control::Parts,
-                        set: edit::get(text, key).is_some(),
-                        change: Change::Key(key),
-                    }),
-            )
-            .collect(),
-        )],
+                ],
+            ),
+        ],
         Page::Profile(_, Section::Appearance) => {
             let colour =
                 |key, label, about, c: Option<[u8; 3]>| text_row(key, label, about, c.map_or(String::new(), hex));
@@ -869,5 +917,53 @@ mod tests {
         let theme_row = &groups[0].rows[0];
         assert!(!theme_row.set);
         assert_eq!(theme_row.line, format!("theme = {}", crate::themes::DEFAULT_THEME));
+    }
+
+    #[test]
+    fn tab_bar_and_activity_line_font_and_color_rows_round_trip() {
+        let config = Config::default();
+        let files = Files {
+            config: "",
+            profiles: Vec::new(),
+        };
+        let app_groups = groups(Page::Appearance, &config, &files);
+        let tab_group = app_groups.iter().find(|g| g.title == "Tab bar").unwrap();
+        assert_eq!(tab_group.rows.len(), 2);
+        assert!(matches!(tab_group.rows[0].control, Control::Font(_)));
+        assert_eq!(tab_group.rows[0].line, "tab-bar-font-family = Segoe UI");
+        assert_eq!(tab_group.rows[1].line, "tab-bar-text-color = ");
+
+        let act_groups = groups(Page::ActivityLine, &config, &files);
+        let act_app = act_groups.iter().find(|g| g.title == "Appearance").unwrap();
+        assert_eq!(act_app.rows.len(), 2);
+        assert!(matches!(act_app.rows[0].control, Control::Font(_)));
+        assert_eq!(act_app.rows[0].line, "activity-line-font-family = Segoe UI");
+        assert_eq!(act_app.rows[1].line, "activity-line-text-color = ");
+
+        let text = apply("", &Change::Key("tab-bar-font-family"), &Value::Text("Consolas".into())).unwrap();
+        let text = apply(
+            &text,
+            &Change::Key("tab-bar-text-color"),
+            &Value::Text("#88ccff".into()),
+        )
+        .unwrap();
+        let text = apply(
+            &text,
+            &Change::Key("activity-line-font-family"),
+            &Value::Text("JetBrains Mono".into()),
+        )
+        .unwrap();
+        let text = apply(
+            &text,
+            &Change::Key("activity-line-text-color"),
+            &Value::Text("#ffd166".into()),
+        )
+        .unwrap();
+        assert!(text.contains("tab-bar-font-family = Consolas"));
+        assert!(text.contains("tab-bar-text-color = #88ccff"));
+        assert!(text.contains("activity-line-font-family = JetBrains Mono"));
+        assert!(text.contains("activity-line-text-color = #ffd166"));
+        assert!(apply("", &Change::Key("tab-bar-text-color"), &Value::Text("bad".into())).is_err());
+        assert!(apply("", &Change::Key("activity-line-text-color"), &Value::Text("bad".into())).is_err());
     }
 }

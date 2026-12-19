@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Configurable font family and text colour for the tab bar (`tab-bar-font-family`, `tab-bar-text-color`) and activity line (`activity-line-font-family`, `activity-line-text-color`), editable in `config` and in Settings (**Appearance → Tab bar** and **Activity line → Appearance**) with live reload and installed-font picker previews (`K-106`).
+
 ## [0.21.1] - 2026-12-19
 
 *(Note: `v0.21.0` was tagged without a published GitHub Release after `CRATE_NOTICES.md` tripped CI's freshness check; `v0.21.1` carries all `v0.21.0` changes plus the packaging updates below.)*

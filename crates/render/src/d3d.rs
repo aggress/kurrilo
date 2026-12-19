@@ -265,8 +265,9 @@ pub struct Renderer {
     _composition: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
     /// The title, the button icons, the palette's field, rows and shortcuts, the search bar's text and count, then
     /// the activity line's notice title and text; then the settings window's headings, key lines and group titles,
-    /// and its file lines, and the side list's foot.
-    chrome_formats: [IDWriteTextFormat; 16],
+    /// its file lines, and the side list's foot; then [16] the configurable tab bar title and [17..=18] the
+    /// configurable activity bar text (untrimmed and trimmed).
+    chrome_formats: [IDWriteTextFormat; 19],
     /// The font picker's samples, each in its font, made as each first shows.
     samples: std::cell::RefCell<Vec<(String, Option<IDWriteTextFormat>)>>,
     /// The logo beside the version in the settings window, at this DPI.
@@ -475,7 +476,7 @@ impl Renderer {
 
             let dwrite: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let (faces, warnings) = faces(&dwrite, dpi, config)?;
-            let chrome_formats = chrome_formats(&dwrite, dpi, &faces[0].formats[0].GetFontCollection()?)?;
+            let chrome_formats = chrome_formats(&dwrite, dpi, &faces[0].formats[0].GetFontCollection()?, config)?;
             let blur = d2d.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             // Hard edges, so the window's border doesn't fade into the blur.
             let hard = D2D1_BORDER_MODE_HARD.0 as u32;
@@ -692,13 +693,15 @@ impl Renderer {
         *self.logo.get_mut() = None;
         // SAFETY: a live format.
         let shipped = unsafe { self.faces[0].formats[0].GetFontCollection()? };
-        self.chrome_formats = chrome_formats(&self.dwrite, dpi, &shipped)?;
+        self.chrome_formats = chrome_formats(&self.dwrite, dpi, &shipped, &self.config)?;
         self.titlebar = titlebar(dpi, self.quick);
         self.rebuild().map(drop)
     }
 
     /// Takes a reloaded config's fonts, padding and cursor text colour; returns warnings about its fonts.
     pub fn set_config(&mut self, config: &Config) -> Result<Vec<String>> {
+        let chrome_font_changed = self.config.tab_bar_font_family != config.tab_bar_font_family
+            || self.config.activity_line_font_family != config.activity_line_font_family;
         config.clone_into(&mut self.config);
         // When needed, it stays as it was; the window fits the panes again after.
         match config.activity_line_show {
@@ -706,7 +709,13 @@ impl Renderer {
             Show::Never => self.activity = false,
             Show::Needed => {}
         }
-        self.rebuild()
+        let warnings = self.rebuild()?;
+        if chrome_font_changed {
+            // SAFETY: a live format.
+            let shipped = unsafe { self.faces[0].formats[0].GetFontCollection()? };
+            self.chrome_formats = chrome_formats(&self.dwrite, self.dpi, &shipped, &self.config)?;
+        }
+        Ok(warnings)
     }
 
     fn rebuild(&mut self) -> Result<Vec<String>> {
@@ -2066,15 +2075,15 @@ impl Renderer {
                             rect[3],
                         ];
                         self.text(name, &f[8], words, white(0.9));
-                        // A sample in the font itself; kurrilo's own first.
+                        // A sample in the font itself; bundled JetBrains Mono uses `&f[14]`.
                         let sample = "0Oo 1lI {} => !=";
                         let at = [rect[2] - 170.0 * d, rect[1], rect[2] - 8.0 * d, rect[3]];
-                        match i {
-                            0 => self.text(sample, &f[14], at, white(0.7)),
-                            _ => {
-                                if let Some(face) = self.sample_format(name, 14.0 * d) {
-                                    self.text(sample, &face, at, white(0.7));
-                                }
+                        if name.eq_ignore_ascii_case(FONT) || name == "Default (JetBrains Mono)" {
+                            self.text(sample, &f[14], at, white(0.7));
+                        } else {
+                            let family = if name == "Default (Segoe UI)" { TITLE_FONT } else { name };
+                            if let Some(face) = self.sample_format(family, 14.0 * d) {
+                                self.text(sample, &face, at, white(0.7));
                             }
                         }
                     }
@@ -2420,6 +2429,20 @@ impl Renderer {
 
     /// The installed fixed-width fonts' family names, in order, for the settings' font picker.
     pub fn fixed_width_fonts(&self) -> Vec<String> {
+        self.system_fonts(true)
+    }
+
+    /// All installed font family names (plus the bundled JetBrains Mono), for tab-bar and activity-line pickers.
+    pub fn installed_fonts(&self) -> Vec<String> {
+        let mut names = self.system_fonts(false);
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(FONT)) {
+            names.push(FONT.into());
+            names.sort_by_key(|n| n.to_lowercase());
+        }
+        names
+    }
+
+    fn system_fonts(&self, fixed_only: bool) -> Vec<String> {
         let mut names = Vec::new();
         // SAFETY: DirectWrite calls on live objects, each name read into a buffer of the length it gives.
         unsafe {
@@ -2430,9 +2453,11 @@ impl Renderer {
             let Some(fonts) = fonts else { return names };
             for i in 0..fonts.GetFontFamilyCount() {
                 let Ok(family) = fonts.GetFontFamily(i) else { continue };
-                let fixed = family.GetFont(0).ok().and_then(|f| f.cast::<IDWriteFont1>().ok());
-                if !fixed.is_some_and(|f| f.IsMonospacedFont().as_bool()) {
-                    continue;
+                if fixed_only {
+                    let fixed = family.GetFont(0).ok().and_then(|f| f.cast::<IDWriteFont1>().ok());
+                    if !fixed.is_some_and(|f| f.IsMonospacedFont().as_bool()) {
+                        continue;
+                    }
                 }
                 let Ok(localised) = family.GetFamilyNames() else {
                     continue;
@@ -3750,10 +3775,14 @@ impl Renderer {
             if strip.shown() {
                 self.draw_tabs(background, chrome, tabs, strip, rename, tab_drag);
             } else if width > 2.0 * side && rename.is_none() {
-                self.brush.SetColor(&white(0.8));
+                let tint = self
+                    .config
+                    .tab_bar_text_color
+                    .map_or(white(0.8), |c| D2D1_COLOR_F { a: 0.8, ..color(c) });
+                self.brush.SetColor(&tint);
                 self.d2d.DrawText(
                     &title(name),
-                    &self.chrome_formats[0],
+                    &self.chrome_formats[16],
                     &rect(side, width - side),
                     &self.brush,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3863,11 +3892,13 @@ impl Renderer {
             right: r,
             bottom,
         };
-        let white = |a| D2D1_COLOR_F {
+        let text_rgb = self.config.activity_line_text_color.unwrap_or([255, 255, 255]);
+        let white = |a| D2D1_COLOR_F { a, ..color(text_rgb) };
+        let rule_color = D2D1_COLOR_F {
             r: 1.0,
             g: 1.0,
             b: 1.0,
-            a,
+            a: 0.2,
         };
         let f = &self.chrome_formats;
         let text = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
@@ -3916,7 +3947,7 @@ impl Renderer {
             );
             let centre = ((top + bottom) / 2.0).round();
             let rule = |x: f32| {
-                self.brush.SetColor(&white(0.2));
+                self.brush.SetColor(&rule_color);
                 let half = layout.rule / 2.0;
                 self.d2d.FillRectangle(
                     &D2D_RECT_F {
@@ -3935,7 +3966,7 @@ impl Renderer {
             let mut measured = 0.0;
             for item in &line.items {
                 let (name, says) = (text(item.name), text(&item.says));
-                let (n, s) = (width(&name, &f[5])?, width(&says, &f[8])?);
+                let (n, s) = (width(&name, &f[17])?, width(&says, &f[18])?);
                 let w = 2.0 * layout.pad + layout.icon + 2.0 * layout.near + n + s + 1.0;
                 entries.push((name, says, n, w));
                 measured += w;
@@ -3944,7 +3975,7 @@ impl Renderer {
                 }
             }
             let more = |n: usize| text(&format!("+{n} more"));
-            let more_width = width(&more(line.items.len()), &f[5])? + 2.0 * layout.pad;
+            let more_width = width(&more(line.items.len()), &f[17])? + 2.0 * layout.pad;
             let widths: Vec<f32> = entries.iter().map(|e| e.3).collect();
             // Every other item: an icon, then its words, each run in its colour and at most a quarter of the line.
             enum Icon {
@@ -3961,7 +3992,7 @@ impl Renderer {
                     .into_iter()
                     .map(|(s, c)| {
                         let s = text(&s);
-                        let w = width(&s, &f[5])?.min(room / 4.0);
+                        let w = width(&s, &f[17])?.min(room / 4.0);
                         Ok((s, w, c))
                     })
                     .collect::<Result<_>>()?;
@@ -3998,7 +4029,7 @@ impl Renderer {
                         },
                         Part::Progress if !front.working.is_empty() => {
                             // Named working sessions (OSC 7501): dot-separated within half the bar, "+N" for the rest.
-                            let measure = |s: &str| width(&text(s), &f[5]).map(|w| w.min(room / 4.0));
+                            let measure = |s: &str| width(&text(s), &f[17]).map(|w| w.min(room / 4.0));
                             let plus = |n: usize| if n == 0 { String::new() } else { format!(" +{n}") };
                             let count = front.working.len();
                             let (mut runs, mut used) = (vec![], 0.0);
@@ -4056,7 +4087,7 @@ impl Renderer {
                             }
                             Some(keys) => {
                                 // Every name in turn while the item stays within half the line; the rest as "+N".
-                                let measure = |s: &str| width(&text(s), &f[5]).map(|w| w.min(room / 4.0));
+                                let measure = |s: &str| width(&text(s), &f[17]).map(|w| w.min(room / 4.0));
                                 let plus = |n: usize| if n == 0 { String::new() } else { format!(" +{n}") };
                                 let count = (keys.count as usize).max(keys.names.len());
                                 let (mut runs, mut used) = (vec![], 0.0);
@@ -4169,11 +4200,11 @@ impl Renderer {
                                 x += layout.icon + layout.near;
                                 let words_end = to - layout.pad;
                                 self.brush.SetColor(&white(1.0));
-                                draw(name, &f[5], x, (x + name_width).min(words_end).max(x));
+                                draw(name, &f[17], x, (x + name_width).min(words_end).max(x));
                                 x += name_width + layout.near;
                                 // Why, in its state's colour, ending in "…" when cut short.
                                 self.brush.SetColor(&color(tint(item.state)));
-                                draw(says, &f[8], x, words_end.max(x));
+                                draw(says, &f[18], x, words_end.max(x));
                                 if item.actionable {
                                     spots.push(([from, top, to, bottom], spot));
                                 }
@@ -4185,7 +4216,7 @@ impl Renderer {
                                     self.d2d.FillRectangle(&at(stop, end), &self.brush);
                                 }
                                 self.brush.SetColor(&white(0.75));
-                                draw(&more(line.items.len() - shown), &f[5], stop + layout.pad, end);
+                                draw(&more(line.items.len() - shown), &f[17], stop + layout.pad, end);
                                 spots.push(([stop, top, end, bottom], activity::Spot::More(shown)));
                             }
                             rule(end);
@@ -4214,7 +4245,7 @@ impl Renderer {
                             // Each run its own, so a name in a right-to-left script can't move what is around it.
                             for (words, w, tint) in runs {
                                 self.brush.SetColor(tint);
-                                draw(words, &f[5], x, x + w);
+                                draw(words, &f[17], x, x + w);
                                 x += w;
                             }
                             if let Some(spot) = spot {
@@ -4357,7 +4388,7 @@ impl Renderer {
                     // Measured in the room it has: an unbounded layout of centred text measures about 0 wide.
                     let width = self
                         .dwrite
-                        .CreateTextLayout(&text, &self.chrome_formats[0], room, strip.height)
+                        .CreateTextLayout(&text, &self.chrome_formats[16], room, strip.height)
                         .and_then(|layout| {
                             let mut metrics = DWRITE_TEXT_METRICS::default();
                             layout
@@ -4372,7 +4403,9 @@ impl Renderer {
                     text_right = text_left + width;
                 }
                 let ink = |a| {
-                    if (active || dragging) && tabs::dark_ink_on(background) {
+                    if let Some(c) = self.config.tab_bar_text_color {
+                        D2D1_COLOR_F { a, ..color(c) }
+                    } else if (active || dragging) && tabs::dark_ink_on(background) {
                         D2D1_COLOR_F {
                             r: 0x1F as f32 / 255.0,
                             g: 0x23 as f32 / 255.0,
@@ -4392,7 +4425,7 @@ impl Renderer {
                 if !editing {
                     self.d2d.DrawText(
                         &text,
-                        &self.chrome_formats[0],
+                        &self.chrome_formats[16],
                         &rect([text_left, 0.0, text_right, strip.height]),
                         &self.brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -4914,7 +4947,8 @@ fn chrome_formats(
     dwrite: &IDWriteFactory5,
     dpi: u32,
     shipped: &IDWriteFontCollection,
-) -> Result<[IDWriteTextFormat; 16]> {
+    config: &Config,
+) -> Result<[IDWriteTextFormat; 19]> {
     let scale = dpi as f32 / 96.0;
     // SAFETY: DirectWrite calls with valid arguments.
     unsafe {
@@ -4945,6 +4979,19 @@ fn chrome_formats(
             Ok::<_, windows::core::Error>(format)
         };
         let format = |family: &str, size, weight, align| from(&system, family, size, weight, align);
+        let ui_format = |family: Option<&str>, size, weight, align| {
+            let name = family.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(TITLE_FONT);
+            if name.eq_ignore_ascii_case(FONT) {
+                return from(shipped, FONT, size, weight, align);
+            }
+            let (mut idx, mut ok) = (0, false.into());
+            let resolved = if system.FindFamilyName(&HSTRING::from(name), &mut idx, &mut ok).is_ok() && ok.as_bool() {
+                name
+            } else {
+                TITLE_FONT
+            };
+            from(&system, resolved, size, weight, align)
+        };
         let (normal, centre) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
         let trimming = DWRITE_TRIMMING {
             granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -4984,6 +5031,22 @@ fn chrome_formats(
                 wraps.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
                 wraps
             },
+            // [16] Tab bar title (configurable font family).
+            trimmed(ui_format(
+                config.tab_bar_font_family.as_deref(),
+                TITLE_SIZE,
+                normal,
+                centre,
+            )?)?,
+            // [17] Activity bar text (configurable font family).
+            ui_format(config.activity_line_font_family.as_deref(), TITLE_SIZE, normal, leading)?,
+            // [18] Activity bar trimmed text (configurable font family).
+            trimmed(ui_format(
+                config.activity_line_font_family.as_deref(),
+                TITLE_SIZE,
+                normal,
+                leading,
+            )?)?,
         ])
     }
 }
