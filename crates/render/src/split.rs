@@ -120,6 +120,18 @@ impl Tree {
         }
     }
 
+    /// Replaces pane `old` with `new` in place, keeping the split layout intact.
+    pub fn replace(&mut self, old: usize, new: usize) {
+        match self {
+            Tree::Pane(p) if *p == old => *p = new,
+            Tree::Pane(_) => {}
+            Tree::Split { first, second, .. } => {
+                first.replace(old, new);
+                second.replace(old, new);
+            }
+        }
+    }
+
     /// Moves divider `n`, counted as `dividers` lists them, to `at` across its room.
     pub fn drag(&mut self, n: usize, room: Rect, line: f32, at: f32) {
         let Some(d) = self.dividers(room, line).get(n).copied() else {
@@ -347,5 +359,17 @@ mod tests {
         assert_eq!(divider_at(&dividers, 405.0, 100.0, 6.0), None);
         assert_eq!(divider_at(&dividers, 600.0, 330.0, 6.0), Some(1));
         assert_eq!(widths(144), (2.0, 9.0));
+    }
+
+    #[test]
+    fn replace_keeps_split_layout() {
+        let mut tree = three();
+        let before = tree.panes(ROOM, 1.0);
+        tree.replace(1, 9);
+        let after = tree.panes(ROOM, 1.0);
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1], (9, before[1].1));
+        assert_eq!(after[2], before[2]);
     }
 }

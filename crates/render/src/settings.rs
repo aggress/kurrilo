@@ -67,7 +67,15 @@ pub enum DeleteButton {
     Confirm,
 }
 
-/// The in-window confirmation dialog for deleting or resetting a profile.
+/// Live status / error feedback for a profile's `command` setting (shown inline directly under `command`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandStatus {
+    Testing,
+    Ok(String),
+    Error { headline: String, detail: String },
+}
+
+/// What the delete/reset profile modal shows.
 #[derive(Clone, Copy)]
 pub struct DeleteConfirm<'a> {
     pub name: &'a str,
@@ -177,6 +185,10 @@ pub struct View<'a> {
     pub confirm: Option<DeleteConfirm<'a>>,
     /// Why the last change wasn't written.
     pub problem: Option<&'a str>,
+    /// Inline command test / failure feedback directly beneath the `command` row.
+    pub command_status: Option<&'a CommandStatus>,
+    /// Whether the current page shows the `Test` button beside the `command` row.
+    pub can_test_command: bool,
     pub hovered: Option<Spot>,
 }
 
@@ -353,6 +365,8 @@ pub enum Spot {
     Search,
     Nav(usize),
     OpenFile,
+    /// The kurrilo logo and version link in the side list's footer (opens GitHub).
+    Logo,
     /// The scrollbar's thumb, and its track above or below it.
     Thumb,
     Track,
@@ -361,6 +375,8 @@ pub enum Spot {
     ThemeTrack,
     /// A line's value, by group and row.
     Value(usize, usize),
+    /// The `Test` button beside a profile's `command` row.
+    TestCommand,
     /// An open text or font editor's text field.
     Field,
     /// An open editor's option or feature.
@@ -385,12 +401,20 @@ pub enum Line {
     Key(usize, usize),
     /// Continuation line `k` (1..) of a wrapped value on row `(g, r)`.
     Cont(usize, usize, usize),
+    /// Reserved line slot `0..3` for the inline command status/error band directly under `command`.
+    CommandStatus(usize),
 }
 
 /// How `row`'s value wraps on a page `cols` characters wide: the continuation indent (in characters from the line's
 /// start) and the byte ranges of the value in `row.line` for each line. Fits on one line when it fits in `cols` or
 /// isn't a text/font value.
 pub fn row_wraps(row: &Row, cols: usize) -> (usize, Vec<Range<usize>>) {
+    // Leave room on the right of `command` for the 76 DIP `Test` button so wrapped text never sits underneath it.
+    let cols = if row.change == Change::Key("command") {
+        cols.saturating_sub(12).max(24)
+    } else {
+        cols
+    };
     let (start_chars, end_chars) = value(row);
     let lead = if row.set { 0 } else { 2 };
     let byte_at = |chars: usize| row.line.char_indices().nth(chars).map_or(row.line.len(), |(i, _)| i);
@@ -439,6 +463,11 @@ pub fn row_wraps(row: &Row, cols: usize) -> (usize, Vec<Range<usize>>) {
 /// The page's lines, `cols` characters wide: each group's title, then each row's comment and line (with wrapped value
 /// continuations), a blank line between groups.
 pub fn lines(groups: &[Group], cols: usize) -> Vec<Line> {
+    lines_with_status(groups, cols, false)
+}
+
+/// Like [`lines`], reserving 3 line slots directly beneath a `command` row when `has_command_status` is true.
+pub fn lines_with_status(groups: &[Group], cols: usize, has_command_status: bool) -> Vec<Line> {
     let mut out = Vec::new();
     for (g, group) in groups.iter().enumerate() {
         if g > 0 {
@@ -453,6 +482,11 @@ pub fn lines(groups: &[Group], cols: usize) -> Vec<Line> {
             let wraps = row_wraps(row, cols).1.len();
             for k in 1..wraps {
                 out.push(Line::Cont(g, r, k));
+            }
+            if has_command_status && row.change == Change::Key("command") {
+                for slot in 0..3 {
+                    out.push(Line::CommandStatus(slot));
+                }
             }
         }
     }
@@ -686,6 +720,13 @@ impl Layout {
     pub fn footer(&self) -> [f32; 4] {
         let side = self.field_side;
         [side, self.height - self.footer, self.nav - side, self.height]
+    }
+
+    /// The clickable kurrilo logo + version target on the right of the side list's footer.
+    pub fn logo_rect(&self) -> [f32; 4] {
+        let [_, top, right, bottom] = self.footer();
+        let w = (88.0 * self.dip).round();
+        [(right - w).max(0.0), top, right, bottom]
     }
 
     /// "Open config file", the side list's last entry, scrolled with the nav list.
@@ -1131,6 +1172,37 @@ impl Layout {
         }
     }
 
+    /// The `Test` button (`76×44 DIP`) aligned to the right of the `command` row when present.
+    pub fn test_command_rect(&self, lines: &[Line], groups: &[Group], scroll: f32) -> Option<[f32; 4]> {
+        let idx = lines.iter().position(|l| match *l {
+            Line::Key(g, r) => groups
+                .get(g)
+                .and_then(|grp| grp.rows.get(r))
+                .is_some_and(|row| row.change == Change::Key("command")),
+            _ => false,
+        })?;
+        let line_rect = self.line(idx, scroll);
+        let h = (44.0 * self.dip).round();
+        let w = (76.0 * self.dip).round();
+        let right = (self.width - self.pad_x - self.bar).max(self.words() + w);
+        let top = (line_rect[3] - h + 2.0 * self.dip).round();
+        Some([right - w, top, right, top + h])
+    }
+
+    /// Bounding rectangle of the 3-line inline command status/error band when `Line::CommandStatus(0..=2)` is present.
+    pub fn command_status_rect(&self, lines: &[Line], scroll: f32) -> Option<[f32; 4]> {
+        let first = lines.iter().position(|l| *l == Line::CommandStatus(0))?;
+        let top_line = self.line(first, scroll);
+        let bot_line = self.line(first + 2, scroll);
+        let right = (self.width - self.pad_x - self.bar).max(self.words() + 120.0 * self.dip);
+        Some([
+            self.words(),
+            top_line[1] + 4.0 * self.dip,
+            right,
+            bot_line[3] - 4.0 * self.dip,
+        ])
+    }
+
     /// The side list's spot, or a line's value, under the mouse; an open editor is asked first.
     pub fn at(&self, x: f32, y: f32, view: &View) -> Option<Spot> {
         let hit = |[l, t, r, b]: [f32; 4]| (l..r).contains(&x) && (t..b).contains(&y);
@@ -1138,6 +1210,9 @@ impl Layout {
             return Some(Spot::Search);
         }
         if x < self.nav {
+            if hit(self.logo_rect()) {
+                return Some(Spot::Logo);
+            }
             let has_problem = view.problem.is_some() && view.open.is_none();
             if !hit(self.nav_clip(has_problem)) {
                 return None;
@@ -1155,7 +1230,7 @@ impl Layout {
         if y < self.top || y >= self.page()[3] {
             return None;
         }
-        let lines = lines(view.groups, self.cols());
+        let lines = lines_with_status(view.groups, self.cols(), view.command_status.is_some());
         if let Some((track, thumb)) = self.scrollbar(lines.len(), view.scroll)
             && hit([track[0], track[1], self.width, track[3]])
         {
@@ -1165,12 +1240,18 @@ impl Layout {
                 Spot::Track
             });
         }
+        if view.can_test_command
+            && let Some(btn) = self.test_command_rect(&lines, view.groups, view.scroll)
+            && hit(btn)
+        {
+            return Some(Spot::TestCommand);
+        }
         let first = self.line(0, view.scroll)[1];
         let i = ((y - first) / self.line).floor();
         let (g, r, part) = match *lines.get(usize::try_from(i as i64).ok()?)? {
             Line::Key(g, r) => (g, r, 0),
             Line::Cont(g, r, k) => (g, r, k),
-            Line::Blank | Line::Comment(_) => return None,
+            Line::Blank | Line::Comment(_) | Line::CommandStatus(_) => return None,
         };
         // A short value keeps at least a 44 DIP horizontal hit target.
         let [l, t, r_, b] = self.value_part(self.line(i as usize, view.scroll), &view.groups[g].rows[r], part);
@@ -1213,6 +1294,8 @@ mod tests {
             open: None,
             confirm: None,
             problem: None,
+            command_status: None,
+            can_test_command: false,
             hovered: None,
         }
     }
@@ -1561,5 +1644,61 @@ mod tests {
             let hint_room = pr.remove.unwrap()[0] - pr.footer[0];
             assert!(hint_room >= 205.0 * scale - 1.0, "dpi {dpi}: hint_room {hint_room}");
         }
+    }
+
+    #[test]
+    fn command_test_button_and_inline_status_band_layout_and_hit_test() {
+        let layout = Layout::new(96, 1200.0, 800.0, 32.0, 8.0);
+        let groups = vec![Group {
+            title: "Shell".into(),
+            rows: vec![
+                Row {
+                    label: "Command".into(),
+                    about: "The shell's command line".into(),
+                    line: "command = ssh badhost".into(),
+                    control: Control::Text("ssh badhost".into()),
+                    set: true,
+                    change: Change::Key("command"),
+                },
+                Row {
+                    label: "Folder".into(),
+                    about: "Starting folder".into(),
+                    line: "working-directory = ~".into(),
+                    control: Control::Text("~".into()),
+                    set: true,
+                    change: Change::Key("working-directory"),
+                },
+            ],
+        }];
+        let status = CommandStatus::Error {
+            headline: "Command exited with code 255".into(),
+            detail: "ssh: Could not resolve hostname badhost".into(),
+        };
+        let page_lines = lines_with_status(&groups, layout.cols(), true);
+        let btn = layout.test_command_rect(&page_lines, &groups, 0.0).unwrap();
+        assert!(btn[3] - btn[1] >= 44.0, "Test button height < 44px");
+        let band = layout.command_status_rect(&page_lines, 0.0).unwrap();
+        let folder_idx = page_lines.iter().position(|l| *l == Line::Key(0, 1)).unwrap();
+        let folder_y = layout.line(folder_idx, 0.0)[1];
+        assert!(band[3] <= folder_y, "error band must not overlap Folder row below it");
+
+        let mut v = view(&[], &groups);
+        v.can_test_command = true;
+        v.command_status = Some(&status);
+        assert_eq!(layout.at(btn[0] + 4.0, btn[1] + 4.0, &v), Some(Spot::TestCommand));
+    }
+
+    #[test]
+    fn settings_logo_hit_test() {
+        let layout = Layout::new(96, 960.0, 640.0, 40.0, 9.0);
+        let logo = layout.logo_rect();
+        assert!(logo[2] - logo[0] >= 44.0, "logo target width < 44px");
+        let v = view(&[], &[]);
+        assert_eq!(
+            layout.at((logo[0] + logo[2]) / 2.0, (logo[1] + logo[3]) / 2.0, &v),
+            Some(Spot::Logo)
+        );
+        // Left side of the footer (the legend) is not the logo link.
+        assert_eq!(layout.at(20.0, (logo[1] + logo[3]) / 2.0, &v), None);
     }
 }

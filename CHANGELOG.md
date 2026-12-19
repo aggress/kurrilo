@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-19
+
+### Added
+- Profile Settings `Test` button and inline status/error band beside the `Command` row, plus a held terminal pane footer bar on fast non-zero exit or spawn failure (`Edit in Settings`, `Retry`, `Close`).
+- Clickable `kurrilo` logo and version in the Settings sidebar footer (pointer cursor + `"kurrilo on GitHub"` tooltip) opening `https://github.com/aggress/kurrilo`.
+- Remote drag-and-drop showcase GIFs, `Configuration & Profiles` guide, and `About the name` section in `README.md`.
+
+### Changed
+- Remote SSH drag-out now tags every fetched file and `.zip` with Windows' NTFS Mark-of-the-Web (`Zone.Identifier`, `ZoneId=3`) and delivers it via lazy `CF_HDROP`, eliminating Windows Explorer's misleading `"from this website"` security prompt while keeping downloaded files tagged.
+
 ## [0.20.0] - 2026-12-17
 
 ### Added

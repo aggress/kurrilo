@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 use std::io::{Read, Seek, SeekFrom};
 use std::mem::ManuallyDrop;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -32,12 +33,14 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, IDropSource, IDropSource_Impl};
+use windows::Win32::System::Ole::{
+    CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, IDropSource, IDropSource_Impl,
+};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_UNTRUSTEDDRAGDROP, CLSID_DragDropHelper,
-    FD_ATTRIBUTES, FD_FILESIZE, FD_PROGRESSUI, FD_UNICODE, FILEDESCRIPTORW, IDataObjectAsyncCapability,
+    BHID_DataObject, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CLSID_DragDropHelper, DROPFILES, FD_ATTRIBUTES,
+    FD_FILESIZE, FD_PROGRESSUI, FD_UNICODE, FILEDESCRIPTORW, IDataObjectAsyncCapability,
     IDataObjectAsyncCapability_Impl, IDragSourceHelper, IShellItem, SHCreateDataObject, SHCreateItemFromParsingName,
     SHCreateStdEnumFmtEtc, SHDRAGIMAGE, SHDoDragDrop,
 };
@@ -56,8 +59,7 @@ pub(crate) static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub(crate) static COPIED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 pub(crate) static PROGRESS: Mutex<Option<Option<u8>>> = Mutex::new(None);
 
-/// urlmon.h's, without that module's feature.
-const URLACTION_SHELL_ENHANCED_DRAGDROP_SECURITY: u32 = 0x180B;
+/// urlmon.h's URLZONE_INTERNET (Mark-of-the-Web ZoneId=3, DECISIONS N).
 const URLZONE_INTERNET: u32 = 3;
 
 /// A drag of ours is under way, so the window's own drop target lets it pass.
@@ -173,12 +175,8 @@ pub(crate) fn out(
         };
 
         let data: IDataObject = if let Some((host, path, herdr)) = remote {
-            set(
-                &inner,
-                format(CFSTR_UNTRUSTEDDRAGDROP),
-                &URLACTION_SHELL_ENHANCED_DRAGDROP_SECURITY.to_le_bytes(),
-                -1,
-            )?;
+            // Tag remote drag-outs with Mark-of-the-Web (ZoneId=3) without raising Windows'
+            // "from this website" prompt (DECISIONS N: "Tag it, no prompt").
             let _ = set(
                 &inner,
                 format(w!("ZoneIdentifier")),
@@ -399,6 +397,7 @@ impl RemoteData {
                         copy::size(self.max_bytes)
                     ));
                 }
+                stamp_motw(&local)?;
                 Ok((
                     vec![DescriptorItem {
                         win_name: root_name.to_string(),
@@ -520,6 +519,7 @@ impl RemoteData {
                     let zip_size =
                         rdrag::write_zip_from_dir(root_name, &entries, &local_root, &zip_path, self.max_bytes)
                             .map_err(failed)?;
+                    stamp_motw(&zip_path)?;
                     Ok((
                         vec![DescriptorItem {
                             win_name: zip_name.clone(),
@@ -535,7 +535,7 @@ impl RemoteData {
                         win_name: root_name.to_string(),
                         is_dir: true,
                         size: 0,
-                        local_path: None,
+                        local_path: Some(local_root.clone()),
                     });
                     for entry in &entries {
                         let win_rel = entry.rel.replace('/', "\\");
@@ -550,6 +550,7 @@ impl RemoteData {
                         } else {
                             let local = local_root.join(&win_rel);
                             let sz = std::fs::metadata(&local).map_err(failed)?.len();
+                            stamp_motw(&local)?;
                             items.push(DescriptorItem {
                                 win_name,
                                 is_dir: false,
@@ -603,6 +604,27 @@ impl IDataObject_Impl for RemoteData_Impl {
         }
         // SAFETY: non-null caller pointer checked above.
         let fmt = unsafe { &*format };
+        if fmt.cfFormat == CF_HDROP.0 && (fmt.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
+            if !self.dropped.load(Ordering::Acquire) {
+                return Err(ERROR_CANCELLED.into());
+            }
+            let items = self
+                .resolve()
+                .ok_or_else(|| windows::core::Error::from(ERROR_CANCELLED))?;
+            let root = items
+                .first()
+                .and_then(|i| i.local_path.as_deref())
+                .ok_or_else(|| windows::core::Error::from(ERROR_CANCELLED))?;
+            // Non-async CF_HDROP targets (browsers, editors) may read the path shortly after Drop() returns.
+            if !self.in_operation.load(Ordering::Acquire) {
+                let keep = self.dir.clone();
+                let _ = std::thread::Builder::new().name("drag-keep".into()).spawn(move || {
+                    std::thread::sleep(Duration::from_secs(30));
+                    drop(keep);
+                });
+            }
+            return build_hdrop_hglobal(root);
+        }
         if fmt.cfFormat == self.fmt_desc && (fmt.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
             if !self.dropped.load(Ordering::Acquire) {
                 return Err(ERROR_CANCELLED.into());
@@ -621,6 +643,9 @@ impl IDataObject_Impl for RemoteData_Impl {
                 .resolve()
                 .ok_or_else(|| windows::core::Error::from(ERROR_CANCELLED))?;
             let item = items.get(idx).ok_or_else(|| windows::core::Error::from(DV_E_LINDEX))?;
+            if item.is_dir {
+                return Err(DV_E_LINDEX.into());
+            }
             let path = item
                 .local_path
                 .as_ref()
@@ -656,6 +681,9 @@ impl IDataObject_Impl for RemoteData_Impl {
         }
         // SAFETY: non-null caller pointer checked above.
         let fmt = unsafe { &*format };
+        if fmt.cfFormat == CF_HDROP.0 && (fmt.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
+            return S_OK;
+        }
         if fmt.cfFormat == self.fmt_desc && (fmt.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
             return S_OK;
         }
@@ -688,13 +716,8 @@ impl IDataObject_Impl for RemoteData_Impl {
             return Err(E_NOTIMPL.into());
         }
         let fmts = [
+            formatetc(CF_HDROP.0, -1),
             formatetc(CF_UNICODETEXT.0, -1),
-            formatetc(self.fmt_desc, -1),
-            FORMATETC {
-                tymed: TYMED_ISTREAM.0 as u32,
-                ..formatetc(self.fmt_contents, -1)
-            },
-            formatetc(format(CFSTR_UNTRUSTEDDRAGDROP), -1),
             formatetc(format(w!("ZoneIdentifier")), -1),
         ];
         // SAFETY: valid slice of FORMATETC structs for standard shell enumerator.
@@ -711,6 +734,51 @@ impl IDataObject_Impl for RemoteData_Impl {
 
     fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
         Err(E_NOTIMPL.into())
+    }
+}
+
+/// Writes NTFS Mark-of-the-Web (`Zone.Identifier` ADS with `ZoneId=3`, Internet zone) on a remotely fetched file
+/// so Windows Explorer's `CF_HDROP` copy preserves the stream without popping a "from this website" prompt (DECISIONS N).
+fn stamp_motw(path: &Path) -> Result<(), String> {
+    let mut ads = path.as_os_str().to_os_string();
+    ads.push(":Zone.Identifier");
+    std::fs::write(Path::new(&ads), b"[ZoneTransfer]\r\nZoneId=3\r\n")
+        .map_err(|e| format!("Could not tag downloaded file: {e}"))
+}
+
+/// Builds a `CF_HDROP` (`DROPFILES` + double-NUL-terminated UTF-16 path) `STGMEDIUM` for Explorer's async copy.
+fn build_hdrop_hglobal(path: &Path) -> windows::core::Result<STGMEDIUM> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide.push(0);
+    let header_bytes = size_of::<DROPFILES>();
+    let total = wide
+        .len()
+        .checked_mul(2)
+        .and_then(|b| header_bytes.checked_add(b))
+        .ok_or_else(|| windows::core::Error::from(E_OUTOFMEMORY))?;
+    // SAFETY: GlobalAlloc + writing DROPFILES header and double-NUL UTF-16 path within allocated bounds.
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, total)?;
+        let ptr = GlobalLock(mem) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return Err(E_OUTOFMEMORY.into());
+        }
+        let header = DROPFILES {
+            pFiles: header_bytes as u32,
+            pt: Default::default(),
+            fNC: BOOL(0),
+            fWide: BOOL(1),
+        };
+        std::ptr::write_unaligned(ptr.cast::<DROPFILES>(), header);
+        std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), ptr.add(header_bytes), wide.len() * 2);
+        let _ = GlobalUnlock(mem);
+        Ok(STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 { hGlobal: mem },
+            pUnkForRelease: ManuallyDrop::new(None),
+        })
     }
 }
 

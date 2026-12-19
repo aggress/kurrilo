@@ -15,6 +15,7 @@ use crate::chrome::{BUTTONS, Button, Chrome, Titlebar};
 use crate::confirm;
 use crate::field;
 use crate::find::{self, Bar};
+use crate::held;
 use crate::keys;
 use crate::marks;
 use crate::menu;
@@ -148,6 +149,8 @@ pub struct PaneView<'a> {
     pub bar: bool,
     /// Its tab's profile, for its font size and padding.
     pub profile: Option<&'a str>,
+    /// Footer bar when a profile's custom command failed to start or exited non-zero immediately.
+    pub held: Option<held::View<'a>>,
 }
 
 /// Everything one draw shows.
@@ -1095,7 +1098,7 @@ impl Renderer {
         let l = self.settings_layout();
         let (g, r) = open.at;
         let row = view.groups.get(g)?.rows.get(r)?;
-        let page_lines = settings::lines(view.groups, l.cols());
+        let page_lines = settings::lines_with_status(view.groups, l.cols(), view.command_status.is_some());
         let first_i = page_lines.iter().position(|line| *line == settings::Line::Key(g, r))?;
         let last_i = page_lines
             .iter()
@@ -1576,6 +1579,15 @@ impl Renderer {
 
             let version = concat!("v", env!("CARGO_PKG_VERSION"));
             let ver_w = self.measure(version, &f[8]).ceil();
+            let logo_lit = view.hovered == Some(settings::Spot::Logo);
+            if logo_lit {
+                let lr = l.logo_rect();
+                self.fill_round(
+                    [lr[0] + 4.0 * d, lr[1] + 5.0 * d, lr[2], lr[3] - 5.0 * d],
+                    6.0 * d,
+                    hover_bg,
+                );
+            }
             let mut logo = self.logo.borrow_mut();
             if logo.is_none() {
                 *logo = self.logo(16.0 * d).ok();
@@ -1598,8 +1610,17 @@ impl Renderer {
                 version,
                 &f[4],
                 [right - ver_w - 16.0 * d, top, right, bottom],
-                ink_muted,
+                if logo_lit { accent } else { ink_muted },
             );
+            if logo_lit {
+                let tip = "kurrilo on GitHub";
+                let tw = self.measure(tip, &f[8]).ceil() + 16.0 * d;
+                let th = (28.0 * d).round();
+                let tr = [(right - tw).max(left), top - th - 6.0 * d, right, top - 6.0 * d];
+                self.fill_round(tr, 6.0 * d, card_bg);
+                self.outline(tr, 6.0 * d, d, border_hi);
+                self.text(tip, &f[8], [tr[0] + 8.0 * d, tr[1], tr[2] - 8.0 * d, tr[3]], ink_hi);
+            }
         }
     }
 
@@ -1717,7 +1738,7 @@ impl Renderer {
             );
             self.text(view.title, &f[2], [x, top, right, top + 28.0 * d], white(1.0));
             let lit = D2D1_COLOR_F { a: 0.35, ..color(BELL) };
-            let lines = settings::lines(view.groups, l.cols());
+            let lines = settings::lines_with_status(view.groups, l.cols(), view.command_status.is_some());
             for (i, line) in lines.iter().enumerate() {
                 let rect = l.line(i, view.scroll);
                 if rect[3] < page_top || rect[1] > page_bottom {
@@ -1725,7 +1746,7 @@ impl Renderer {
                 }
                 let at = |from: f32| [from, rect[1], rect[2], rect[3]];
                 let (g, r, part) = match *line {
-                    settings::Line::Blank => continue,
+                    settings::Line::Blank | settings::Line::CommandStatus(_) => continue,
                     settings::Line::Comment(ref s) => {
                         for r in found(s, words, rect) {
                             self.fill(r, lit);
@@ -1785,6 +1806,88 @@ impl Renderer {
                 if part == 0 && view.focus == Some((g, r)) && !open {
                     let ring = [value[0] - 3.0 * d, value[1] + d, value[2] + 3.0 * d, value[3] - d];
                     self.outline(ring, 2.0 * d, d, white(0.9));
+                }
+            }
+            if view.can_test_command
+                && let Some(btn) = l.test_command_rect(&lines, view.groups, view.scroll)
+                && btn[3] >= page_top
+                && btn[1] <= page_bottom
+            {
+                let hot = view.hovered == Some(Spot::TestCommand);
+                let bg = if hot { [0x42, 0x49, 0x56] } else { [0x35, 0x3B, 0x45] };
+                self.fill_round(btn, 6.0 * d, color(bg));
+                self.outline(btn, 6.0 * d, d, color([0x73, 0x7C, 0x91]));
+                let label = match view.command_status {
+                    Some(settings::CommandStatus::Testing) => "Testing…",
+                    _ => "Test",
+                };
+                self.text(label, &f[0], btn, color([0xF2, 0xF4, 0xF8]));
+            }
+            if let Some(status) = view.command_status
+                && let Some(band) = l.command_status_rect(&lines, view.scroll)
+                && band[3] >= page_top
+                && band[1] <= page_bottom
+            {
+                let (bg, border, stripe, head_col, detail_col, glyph_bg, glyph_fg, glyph, head, detail) = match status {
+                    settings::CommandStatus::Testing => (
+                        [0x23, 0x27, 0x30],
+                        [0x73, 0x7C, 0x91],
+                        [0x7A, 0xB4, 0xFF],
+                        [0xE6, 0xEE, 0xF8],
+                        [0xB2, 0xBA, 0xC6],
+                        [0x7A, 0xB4, 0xFF],
+                        [0x18, 0x1A, 0x1F],
+                        "…",
+                        "Testing command…",
+                        "",
+                    ),
+                    settings::CommandStatus::Ok(msg) => (
+                        [0x1F, 0x33, 0x26],
+                        [0x4E, 0x8F, 0x62],
+                        [0x7C, 0xD4, 0x95],
+                        [0xD9, 0xF7, 0xE1],
+                        [0xB7, 0xF0, 0xC4],
+                        [0x7C, 0xD4, 0x95],
+                        [0x12, 0x20, 0x16],
+                        "✓",
+                        msg.as_str(),
+                        "",
+                    ),
+                    settings::CommandStatus::Error { headline, detail } => (
+                        [0x3A, 0x22, 0x26],
+                        [0xB4, 0x63, 0x6D],
+                        [0xE8, 0x7D, 0x86],
+                        [0xFC, 0xE3, 0xE5],
+                        [0xF5, 0xD5, 0xD8],
+                        [0xE8, 0x7D, 0x86],
+                        [0x1E, 0x12, 0x14],
+                        "!",
+                        headline.as_str(),
+                        detail.as_str(),
+                    ),
+                };
+                self.fill_round(band, 6.0 * d, color(bg));
+                self.outline(band, 6.0 * d, d, color(border));
+                self.fill(
+                    [band[0], band[1] + 2.0 * d, band[0] + 4.0 * d, band[3] - 2.0 * d],
+                    color(stripe),
+                );
+                let gx = band[0] + 14.0 * d;
+                let gy = band[1] + 10.0 * d;
+                let gr = [gx, gy, gx + 18.0 * d, gy + 18.0 * d];
+                self.fill_round(gr, 9.0 * d, color(glyph_bg));
+                self.text(glyph, &f[13], gr, color(glyph_fg));
+                let tx = gx + 26.0 * d;
+                let head_r = [tx, band[1] + 8.0 * d, band[2] - 12.0 * d, band[1] + 30.0 * d];
+                self.text(head, &f[8], head_r, color(head_col));
+                if !detail.is_empty() {
+                    let det_r = [
+                        band[0] + 14.0 * d,
+                        band[1] + 32.0 * d,
+                        band[2] - 12.0 * d,
+                        band[3] - 6.0 * d,
+                    ];
+                    self.text(detail, &f[14], det_r, color(detail_col));
                 }
             }
             if let Some((track, thumb)) = l.scrollbar(lines.len(), view.scroll) {
@@ -2522,7 +2625,10 @@ impl Renderer {
                     } else {
                         0
                     };
-                    self.draw_marks(pane, covered)
+                    self.draw_marks(pane, covered);
+                    if let Some(held) = pane.held {
+                        self.draw_held(pane.rect, &held);
+                    }
                 });
                 let name = scene.tabs.get(scene.chrome.active).map_or(&*frame.title, |t| t.title);
                 self.draw_titlebar(
@@ -2984,6 +3090,69 @@ impl Renderer {
 
     /// The drop box, as on the mock: the question, the files and their sizes, "To" over the destination in the
     /// terminal's font, the note, then Cancel and Copy.
+    /// Draws the held-pane footer bar at the bottom of `pane` when a profile command fails fast.
+    unsafe fn draw_held(&self, pane: Rect, view: &held::View) {
+        let l = held::Layout::new(pane, self.dpi);
+        let d = self.dpi as f32 / 96.0;
+        let f = &self.chrome_formats;
+        // SAFETY: called between BeginDraw and EndDraw with live D2D resources.
+        unsafe {
+            self.d2d.PushAxisAlignedClip(
+                &D2D_RECT_F {
+                    left: pane[0],
+                    top: pane[1],
+                    right: pane[2],
+                    bottom: pane[3],
+                },
+                D2D1_ANTIALIAS_MODE_ALIASED,
+            );
+            self.fill(l.bar, color([0x23, 0x27, 0x30]));
+            self.fill(
+                [l.bar[0], l.bar[1], l.bar[2], l.bar[1] + 3.0 * d],
+                color([0xE8, 0x7D, 0x86]),
+            );
+            let gy = ((l.status[1] + l.status[3]) / 2.0 - 9.0 * d).round();
+            let gr = [l.status[0], gy, l.status[0] + 18.0 * d, gy + 18.0 * d];
+            self.fill_round(gr, 9.0 * d, color([0xE8, 0x7D, 0x86]));
+            self.text("!", &f[13], gr, color([0x1E, 0x12, 0x14]));
+            let st = [l.status[0] + 26.0 * d, l.status[1], l.status[2], l.status[3]];
+            self.text(view.status, &f[8], st, color([0xFC, 0xE3, 0xE5]));
+
+            for (btn, label) in [
+                (held::Button::Edit, "Edit in Settings  [E]"),
+                (held::Button::Retry, "Retry  [Enter]"),
+                (held::Button::Close, "Close  [Esc]"),
+            ] {
+                let r = l.rect(btn);
+                let primary = btn == held::Button::Retry;
+                let focused = view.focused == btn;
+                let bg = if primary {
+                    [0x28, 0x57, 0x94]
+                } else {
+                    [0x35, 0x3B, 0x45]
+                };
+                let border = if primary {
+                    [0x7A, 0xB4, 0xFF]
+                } else {
+                    [0x73, 0x7C, 0x91]
+                };
+                let fg = if primary {
+                    [0xFF, 0xFF, 0xFF]
+                } else {
+                    [0xF2, 0xF4, 0xF8]
+                };
+                self.fill_round(r, 6.0 * d, color(bg));
+                self.outline(r, 6.0 * d, d, color(border));
+                if focused {
+                    let ring = [r[0] - 2.0 * d, r[1] - 2.0 * d, r[2] + 2.0 * d, r[3] + 2.0 * d];
+                    self.outline(ring, 8.0 * d, 2.0 * d, color([0x7A, 0xB4, 0xFF]));
+                }
+                self.text(label, &f[0], r, color(fg));
+            }
+            self.d2d.PopAxisAlignedClip();
+        }
+    }
+
     unsafe fn draw_confirm(&self, view: &confirm::View) -> Result<()> {
         let layout = self.confirm_layout(view);
         let (left, right) = (layout.left + layout.pad, layout.left + layout.width - layout.pad);

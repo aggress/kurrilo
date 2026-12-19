@@ -2,8 +2,12 @@
 //! its own renderer. Every change is written to the config or a profile's file at once; the terminal's window then
 //! reloads them, as it does for any edit, and this window shows what they now say.
 
+use std::collections::HashMap;
+use std::io::Read as _;
 use std::os::windows::fs::MetadataExt as _;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use kurrilo_config::Config;
 use kurrilo_config::edit;
@@ -14,7 +18,8 @@ use kurrilo_render::Renderer;
 use kurrilo_render::chrome::Chrome;
 use kurrilo_render::field::{self, Field};
 use kurrilo_render::settings::{
-    self as layout, Builder, DeleteButton, DeleteConfirm, Drag, Layout, Line, Open, Popover, ProfileAction, Spot, View,
+    self as layout, Builder, CommandStatus, DeleteButton, DeleteConfirm, Drag, Layout, Line, Open, Popover,
+    ProfileAction, Spot, View,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -28,11 +33,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LEFT,
     VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V, VK_X, VK_Z,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetMessageTime, HTCLIENT, IDC_ARROW, IDC_IBEAM, IsZoomed, LoadCursorW, RegisterClassW, SM_CXICON,
-    SW_SHOW, SetCursor, ShowWindow, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, GetMessageTime, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM, IsZoomed, LoadCursorW, PostMessageW,
+    RegisterClassW, SM_CXICON, SW_SHOW, SW_SHOWNORMAL, SetCursor, SetForegroundWindow, ShowWindow, WINDOW_EX_STYLE,
+    WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::w;
 
@@ -40,6 +46,8 @@ use crate::win::{self, Result};
 
 /// From WinUser.h; the windows crate has it only in its Controls feature.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Background profile `command` test finished.
+const WM_TEST_DONE: u32 = WM_APP + 20;
 /// The window's default size in DIPs, if the work area has room.
 const SIZE: (i32, i32) = (1200, 800);
 /// How far a notch of the wheel scrolls, in DIPs.
@@ -146,7 +154,20 @@ pub struct Settings {
     grab: Option<f32>,
     /// The theme picker's scrollbar thumb is dragged, held this far below its top.
     theme_grab: Option<f32>,
+    /// Profile name of the currently shown `Page::Profile` (`None` = Defaults).
+    current_profile: Option<String>,
+    /// Per-profile inline command status/error shown directly beneath `command`.
+    command_statuses: HashMap<Option<String>, CommandStatus>,
+    /// Monotonic counter so stale background command test results are ignored.
+    test_seq: u64,
+    /// Latest expected sequence number per profile (`None` = Defaults).
+    test_seqs: HashMap<Option<String>, u64>,
+    /// Channel carrying completed background command test results `(seq, profile_key, status)`.
+    test_tx: mpsc::Sender<TestResult>,
+    test_rx: mpsc::Receiver<TestResult>,
 }
+
+type TestResult = (u64, Option<String>, CommandStatus);
 
 /// The font picker's first choice: none in the file.
 const DEFAULT_FONT: &str = "Default (JetBrains Mono)";
@@ -204,6 +225,7 @@ impl Settings {
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let (width, height) = win::client_size(hwnd)?;
         let (renderer, _) = Renderer::new(hwnd, dpi, width, height, config, false)?;
+        let (test_tx, test_rx) = mpsc::channel();
         let mut settings = Self {
             hwnd,
             renderer,
@@ -248,6 +270,12 @@ impl Settings {
             began: false,
             wrote: false,
             warnings: Vec::new(),
+            current_profile: None,
+            command_statuses: HashMap::new(),
+            test_seq: 0,
+            test_seqs: HashMap::new(),
+            test_tx,
+            test_rx,
         };
         settings.reload(config)?;
         // SAFETY: hwnd is this window. Its first paint comes as a message, once App is free.
@@ -316,6 +344,10 @@ impl Settings {
             self.heading = (String::new(), title);
             (self.pages, self.groups) = found.into_iter().unzip();
         }
+        self.current_profile = match self.page {
+            Page::Profile(Some(i), _) => config.profiles.get(i).map(|p| p.name.clone()),
+            _ => None,
+        };
         self.profile_action = match self.page {
             Page::Profile(Some(i), _) => config.profiles.get(i).and_then(|p| {
                 p.generated.is_none().then_some(if p.overrides_generated.is_some() {
@@ -460,9 +492,152 @@ impl Settings {
         self.layout().most_scroll(self.lines())
     }
 
+    /// Records a command launch/exit error for `profile` (`None` = Defaults) and redraws if visible.
+    pub fn set_command_error(&mut self, profile: Option<String>, headline: String, detail: String) {
+        self.command_statuses
+            .insert(profile, CommandStatus::Error { headline, detail });
+        let _ = self.draw();
+    }
+
+    /// Clears any recorded command status/error for `profile` (e.g. after a successful launch) and redraws.
+    pub fn clear_command_error(&mut self, profile: &Option<String>) {
+        if self.command_statuses.remove(profile).is_some() {
+            let _ = self.draw();
+        }
+    }
+
+    /// Navigates directly to `profile`'s `Command` section, focuses `command`, and brings Settings to the front.
+    pub fn open_profile_command(&mut self, config: &Config, profile: Option<&str>) {
+        let idx = profile.and_then(|name| config.profiles.iter().position(|p| p.name == name));
+        self.query.clear();
+        self.searching = false;
+        self.choose(Page::Profile(idx, Section::Command));
+        self.refresh(config);
+        self.ensure_chosen_visible();
+        self.focus = self.groups.iter().enumerate().find_map(|(g, grp)| {
+            grp.rows
+                .iter()
+                .position(|r| r.change == model::Change::Key("command"))
+                .map(|r| (g, r))
+        });
+        self.keyboard = true;
+        // SAFETY: `self.hwnd` is this live settings window.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        let _ = self.draw();
+    }
+
+    fn can_test_command(&self) -> bool {
+        self.query.is_empty() && matches!(self.page, Page::Profile(_, Section::Command))
+    }
+
+    fn current_command_status(&self) -> Option<&CommandStatus> {
+        self.can_test_command()
+            .then(|| self.command_statuses.get(&self.current_profile))
+            .flatten()
+    }
+
+    /// Runs the current profile's `command` in a kill-on-close background Job Object for up to 2.5 s and posts
+    /// `WM_TEST_DONE` with the result so the UI thread stays free.
+    fn test_command(&mut self, config: &Config) {
+        let fresh;
+        let active_config = if self.wrote {
+            fresh = win::load_config(Some(&self.config_path)).0;
+            &fresh
+        } else {
+            config
+        };
+        let (profile_key, shown) = match self.page {
+            Page::Profile(Some(i), Section::Command) => match active_config.profiles.get(i) {
+                Some(p) => (Some(p.name.clone()), p.config.clone()),
+                None => return,
+            },
+            Page::Profile(None, Section::Command) => (None, active_config.clone()),
+            _ => return,
+        };
+        let Some(raw) = shown.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            self.command_statuses
+                .insert(profile_key, CommandStatus::Ok("Uses default PowerShell".into()));
+            return;
+        };
+        let expanded = kurrilo_pty::expand(raw);
+        let folder = match shown.working_directory.as_deref() {
+            Some("home") => std::env::var_os("USERPROFILE").map(PathBuf::from),
+            other => other.map(PathBuf::from),
+        }
+        .filter(|p| p.is_dir());
+
+        self.test_seq += 1;
+        let seq = self.test_seq;
+        self.test_seqs.insert(profile_key.clone(), seq);
+        self.command_statuses
+            .insert(profile_key.clone(), CommandStatus::Testing);
+        let tx = self.test_tx.clone();
+        let raw_hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let status = match kurrilo_pty::spawn_in_job(&expanded, 100, 24, folder.as_deref()) {
+                Err(e) => {
+                    let msg = e.to_string();
+                    let detail = msg.split(" (os error").next().unwrap_or(&msg).trim().to_string();
+                    CommandStatus::Error {
+                        headline: "Couldn't start command".into(),
+                        detail,
+                    }
+                }
+                Ok(spawned) => {
+                    let output = spawned.output;
+                    let (out_tx, out_rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let mut buf = Vec::new();
+                        let _ = output.take(16 * 1024).read_to_end(&mut buf);
+                        let _ = out_tx.send(buf);
+                    });
+                    let child = spawned.child;
+                    let (wait_tx, wait_rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = wait_tx.send(child.wait());
+                    });
+                    match wait_rx.recv_timeout(Duration::from_millis(2500)) {
+                        Ok(Ok(0)) => CommandStatus::Ok("Command exited with code 0".into()),
+                        Ok(Ok(code)) => {
+                            drop(spawned.pty);
+                            drop(spawned.job);
+                            let bytes = out_rx.recv_timeout(Duration::from_millis(200)).unwrap_or_default();
+                            let detail = kurrilo_render::held::first_error_line(&String::from_utf8_lossy(&bytes), 180);
+                            CommandStatus::Error {
+                                headline: format!("Command exited with code {code}"),
+                                detail,
+                            }
+                        }
+                        Ok(Err(e)) => CommandStatus::Error {
+                            headline: "Command failed".into(),
+                            detail: e.to_string(),
+                        },
+                        Err(_) => {
+                            // Still running after 2.5 s: kill-on-close job ends the test child cleanly.
+                            drop(spawned.pty);
+                            drop(spawned.job);
+                            CommandStatus::Ok("Command started cleanly".into())
+                        }
+                    }
+                }
+            };
+            let _ = tx.send((seq, profile_key, status));
+            // SAFETY: posting to a settings window that may already be closed only fails, which is harmless.
+            let _ = unsafe { PostMessageW(Some(HWND(raw_hwnd as _)), WM_TEST_DONE, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
     /// How many lines the page has, as wrapped.
     fn lines(&self) -> usize {
-        layout::lines(&self.groups, self.layout().cols()).len()
+        layout::lines_with_status(
+            &self.groups,
+            self.layout().cols(),
+            self.current_command_status().is_some(),
+        )
+        .len()
     }
 
     /// The font picker's fonts: the default, then the installed ones with what is typed in their names.
@@ -551,6 +726,8 @@ impl Settings {
                 focused: c.focused,
             }),
             problem: self.problem.as_deref(),
+            command_status: self.current_command_status(),
+            can_test_command: self.can_test_command(),
             hovered: self.hovered,
         }
     }
@@ -666,9 +843,16 @@ impl Settings {
             WM_CAPTURECHANGED => {
                 (self.press, self.drag, self.grab, self.theme_grab, self.field_drag) = (None, None, None, None, false)
             }
-            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT && self.hovered == Some(Spot::Field) => {
-                // SAFETY: system I-beam cursor.
-                unsafe { SetCursor(Some(LoadCursorW(None, IDC_IBEAM)?)) };
+            WM_SETCURSOR
+                if (lparam.0 & 0xFFFF) as u32 == HTCLIENT && matches!(self.hovered, Some(Spot::Field | Spot::Logo)) =>
+            {
+                let cursor = if self.hovered == Some(Spot::Logo) {
+                    IDC_HAND
+                } else {
+                    IDC_IBEAM
+                };
+                // SAFETY: system cursor.
+                unsafe { SetCursor(Some(LoadCursorW(None, cursor)?)) };
                 return Ok(true);
             }
             WM_MOUSEMOVE => {
@@ -687,18 +871,25 @@ impl Settings {
                     // SAFETY: a valid TRACKMOUSEEVENT for this window.
                     unsafe { TrackMouseEvent(&mut track)? };
                 }
-                if (self.hovered == Some(Spot::Field)) != (hovered == Some(Spot::Field)) {
-                    let cursor = if hovered == Some(Spot::Field) {
-                        IDC_IBEAM
-                    } else {
-                        IDC_ARROW
-                    };
+                let cursor_kind = |s| match s {
+                    Some(Spot::Field) => IDC_IBEAM,
+                    Some(Spot::Logo) => IDC_HAND,
+                    _ => IDC_ARROW,
+                };
+                if cursor_kind(self.hovered) != cursor_kind(hovered) {
                     // SAFETY: system cursors; set now because WM_SETCURSOR arrived before this move.
-                    unsafe { SetCursor(Some(LoadCursorW(None, cursor)?)) };
+                    unsafe { SetCursor(Some(LoadCursorW(None, cursor_kind(hovered))?)) };
                 }
                 self.hovered = hovered;
                 if let (Some(Spot::Item(i)), Some(open)) = (hovered, &mut self.open) {
                     open.lit = i;
+                }
+            }
+            WM_TEST_DONE => {
+                while let Ok((seq, key, status)) = self.test_rx.try_recv() {
+                    if self.test_seqs.get(&key).copied() == Some(seq) {
+                        self.command_statuses.insert(key, status);
+                    }
                 }
             }
             WM_MOUSELEAVE => self.hovered = None,
@@ -1133,6 +1324,21 @@ impl Settings {
                 Nav::Heading(_) => {}
             },
             Some(Spot::OpenFile) => self.open_file(config),
+            Some(Spot::Logo) => {
+                // Fixed repository URL compiled into the binary (never from config).
+                // SAFETY: valid HWND and static UTF-16 literals for ShellExecuteW.
+                unsafe {
+                    ShellExecuteW(
+                        Some(self.hwnd),
+                        w!("open"),
+                        w!("https://github.com/aggress/kurrilo"),
+                        None,
+                        None,
+                        SW_SHOWNORMAL,
+                    );
+                }
+            }
+            Some(Spot::TestCommand) => self.test_command(config),
             Some(Spot::Value(g, r)) if !again => self.edit(config, (g, r)),
             Some(Spot::Item(i)) => {
                 if let Some(open) = &self.open
@@ -1378,6 +1584,14 @@ impl Settings {
     /// Writes `value` for the row at `(g, r)` to its page's file, or shows why it can't be.
     fn change(&mut self, config: &Config, (g, r): (usize, usize), value: Value) {
         let change = self.groups[g].rows[r].change.clone();
+        if change == model::Change::Key("command") {
+            let key = match self.pages[g] {
+                Page::Profile(Some(i), _) => config.profiles.get(i).map(|p| p.name.clone()),
+                _ => None,
+            };
+            self.command_statuses.remove(&key);
+            self.test_seq += 1;
+        }
         self.write(config, self.pages[g], |text| model::apply(text, &change, &value));
     }
 
@@ -1865,14 +2079,18 @@ impl Settings {
     /// Moves the focus to the next or previous line's value, scrolling it into view.
     fn step(&mut self, down: bool) {
         self.searching = false;
-        let keys: Vec<(usize, (usize, usize))> = layout::lines(&self.groups, self.layout().cols())
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, line)| match line {
-                Line::Key(g, r) => Some((i, (g, r))),
-                _ => None,
-            })
-            .collect();
+        let keys: Vec<(usize, (usize, usize))> = layout::lines_with_status(
+            &self.groups,
+            self.layout().cols(),
+            self.current_command_status().is_some(),
+        )
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, line)| match line {
+            Line::Key(g, r) => Some((i, (g, r))),
+            _ => None,
+        })
+        .collect();
         let Some(&last) = keys.last() else { return };
         let now = self.focus.and_then(|f| keys.iter().position(|k| k.1 == f));
         let (i, at) = match (now, down) {

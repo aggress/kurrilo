@@ -12,6 +12,7 @@ mod d3d;
 pub mod drag;
 pub mod field;
 pub mod find;
+pub mod held;
 pub mod herdr;
 pub mod keys;
 pub mod marks;

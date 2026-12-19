@@ -25,17 +25,29 @@ A fast, native Windows terminal emulator in Rust powered by `libghostty-vt`, bun
   - Safe local and remote SSH/SFTP drag-in & drag-out (including optional `tmux` and `herdr` pane awareness) with confirmation dialogs.
   - Optional local-only control pipe (`kurrilo-ctl`) and OSC 7501 status activity line.
 
+![Tab strip and activity line across multiple sessions](docs/media/sessions-bar-dark.png)
+
 ## Works with herdr and tmux
 
 kurrilo detects remote [herdr](https://herdr.dev) and `tmux` sessions over SSH so file transfers target the exact pane under your cursor rather than the outer SSH shell:
 
 - **[herdr](https://herdr.dev) (deepest integration):**
   - **Pane-aware drag-in and clipboard image paste:** drop local files or paste a clipboard image onto any visible `herdr` pane (including zoomed panes) — kurrilo queries the remote `herdr` layout, confirms the target host and pane folder, uploads via `sftp.exe`, and pastes the safely quoted path into that pane.
-  - **Pane-aware drag-out:** select a filename or folder inside any `herdr` pane and drag it straight to Windows Explorer or another app; kurrilo resolves the pane's working directory (with preflight size and optional `.zip` checks) and streams it over SFTP.
+  - **Pane-aware drag-out:** select a filename or folder inside any `herdr` pane and drag it straight to Windows Explorer or another app; kurrilo resolves the pane's working directory (with preflight size and optional `.zip` checks) and streams it over SFTP. Files copied from a remote server arrive tagged with Windows' Mark-of-the-Web (`Zone.Identifier`) with no extra security prompt.
   - **Zoomed and split panes:** handles active/zoomed workspaces and multi-pane layouts without needing `tmux -CC` control mode.
   - **Remote `herdr` requirement:** `herdr` **0.9.5** (or a later version that still speaks protocol 22) installed on the remote `PATH` (or `~/.local/bin/herdr`), since kurrilo runs `herdr api snapshot` and `herdr pane read` over your SSH login.
 
 ![kurrilo driving a remote herdr session over SSH](docs/media/herdr-dark.png)
+
+### Remote drag-and-drop in action
+
+![Dragging a file from Windows Explorer into a remote herdr pane](docs/media/herdr-drag-in.gif)
+
+![Dragging a file out of a remote herdr pane to Windows Explorer](docs/media/herdr-drag-out-file.gif)
+
+![Dragging a remote folder out as a .zip archive](docs/media/herdr-drag-out-zip.gif)
+
+![Remote folder drag-out preflight showing size and .zip option](docs/media/drag-out-preflight-dark.png)
 
 - **`tmux`:**
   - Supports pane-aware remote drag-in, clipboard image paste, and drag-out across splits and zoomed windows in the same way.
@@ -157,7 +169,24 @@ On native Windows with MSVC Build Tools, unpack `libghostty-vt` via `scripts/xbu
 
 - **Portable Zip:** delete the extracted `kurrilo` folder.
 - **winget:** run `winget uninstall aggress.kurrilo`.
-- To also remove saved configuration and profiles, delete `%APPDATA%\kurrilo`.
+- To also remove saved configuration and profiles, delete `%LOCALAPPDATA%\kurrilo`.
+
+## Configuration & Profiles
+
+Global settings live in `%LOCALAPPDATA%\kurrilo\config` (or `$XDG_CONFIG_HOME\kurrilo\config` when set) using Ghostty-compatible `key = value` lines, and can also be edited in the native Settings window (`Ctrl+,`).
+
+Profiles are stored as separate files inside `%LOCALAPPDATA%\kurrilo\profiles\<name>` (loaded in filename order alongside auto-detected PowerShell and WSL profiles). Each profile file uses the same `key = value` format and overrides only the keys it sets:
+
+```ini
+# %LOCALAPPDATA%\kurrilo\profiles\web1
+name = web1
+command = ssh web1
+theme = Default (One Dark)
+```
+
+## About the name
+
+*Kurrilo* (*kurrilo arrunta*) is the Basque name for the **common crane** (*Grus grus*), a large migratory wading bird that breeds across northern and central Europe and migrates in V-formation flocks through the Basque Country to winter in Iberia and North Africa.
 
 ## Code signing policy
 

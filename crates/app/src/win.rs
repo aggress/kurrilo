@@ -2,7 +2,7 @@
 //! can take one.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io::{Read, Write};
 use std::os::windows::fs::MetadataExt;
@@ -18,6 +18,7 @@ use kurrilo_config::{Config, Profile};
 use kurrilo_render::activity::{self, Front, Item, Line, State};
 use kurrilo_render::chrome::{Button, Chrome, Part, Titlebar};
 use kurrilo_render::find::{self, Bar};
+use kurrilo_render::held;
 use kurrilo_render::keys;
 use kurrilo_render::marks;
 use kurrilo_render::menu;
@@ -73,7 +74,7 @@ use windows::Win32::UI::Input::Ime::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, GetKeyState, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ReleaseCapture, SetCapture,
     TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CAPITAL,
-    VK_CONTROL, VK_DECIMAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN,
+    VK_CONTROL, VK_DECIMAL, VK_DELETE, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN,
     VK_MENU, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD9, VK_PACKET, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT,
     VK_SPACE, VK_TAB, VK_UP, VK_V, VK_X,
 };
@@ -112,6 +113,21 @@ impl std::fmt::Display for Unstarted {
 }
 
 impl Error for Unstarted {}
+
+/// First non-blank plain-text line from a rendered terminal frame, bounded to 180 characters.
+fn first_frame_line(frame: &Frame) -> String {
+    frame
+        .lines
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|c| if c.text.is_empty() { " " } else { c.text.as_str() })
+                .collect::<String>()
+        })
+        .map(|s| kurrilo_vt::plain(s.trim(), 180))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+}
 
 /// Ends kurrilo on `e`, unless it is a command that wouldn't start, which it shows.
 fn failed(hwnd: HWND, e: &(dyn Error + 'static)) {
@@ -479,6 +495,8 @@ pub(crate) struct App {
     posted: u64,
     /// The open settings window.
     settings: Option<Settings>,
+    /// Last command start/exit error per profile (`None` = Defaults), forwarded to Settings.
+    command_errors: HashMap<Option<String>, (String, String)>,
     /// The time the activity line's clock shows, `HH:MM`, and the user's folders, here and on a Unix host, which its
     /// folder shows as `~`.
     clock: String,
@@ -685,8 +703,20 @@ struct Pane {
     shell: Shell,
     /// Expanded spawn-time launch command, if the profile set `command`.
     launch: Option<String>,
+    /// When this pane's child process was spawned (used to detect fast non-zero exits).
+    started: Instant,
+    /// Exit code reported by `child.wait()` before posting `WM_EXITED`.
+    exit_code: Arc<Mutex<Option<u32>>>,
+    /// Its profile's `command` failed to start or exited non-zero immediately, holding the pane open.
+    held: Option<HeldPane>,
     // Last: closing the console ends the output thread, whose sender is the terminal thread's last.
-    pty: kurrilo_pty::Pty,
+    pty: Option<kurrilo_pty::Pty>,
+}
+
+/// Footer state for a held pane whose custom profile command failed fast.
+struct HeldPane {
+    status: String,
+    focused: held::Button,
 }
 
 impl Drop for Pane {
@@ -833,8 +863,11 @@ impl Pane {
         });
 
         let child = spawned.child;
+        let exit_code = Arc::new(Mutex::new(None));
+        let exit_slot = exit_code.clone();
         thread::spawn(move || {
-            let _ = child.wait();
+            let code = child.wait().ok();
+            *exit_slot.lock().unwrap_or_else(PoisonError::into_inner) = code;
             post(WM_EXITED);
         });
         Ok(Self {
@@ -854,7 +887,78 @@ impl Pane {
             events,
             shell,
             launch,
-            pty: spawned.pty,
+            started: Instant::now(),
+            exit_code,
+            held: None,
+            pty: Some(spawned.pty),
+        })
+    }
+
+    /// Creates a held pane without a live PTY when a custom profile `command` fails `CreateProcessW`, rendering the
+    /// command and error inside a selectable VT frame with the held-pane footer bar.
+    #[expect(clippy::too_many_arguments, reason = "each is the pane's own")]
+    fn spawn_failed(
+        hwnd: HWND,
+        id: usize,
+        grid: (u16, u16),
+        cell: (u32, u32),
+        config: &Config,
+        raw_command: &str,
+        error: &str,
+        shell: Shell,
+    ) -> Result<Self> {
+        let latest = Arc::new(Mutex::new(None));
+        let frame_pending = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (events, receiver) = mpsc::channel();
+        events.send(Event::Resize {
+            cols: grid.0,
+            rows: grid.1,
+            cell_width: cell.0,
+            cell_height: cell.1,
+        })?;
+        let text = format!("> {raw_command}\r\n\x1b[31m{error}\x1b[0m\r\n");
+        events.send(Event::Output(text.into_bytes()))?;
+        let raw = hwnd.0 as isize;
+        let post = move |msg| {
+            // SAFETY: posting to a window that may already be gone only fails, which is harmless.
+            let _ = unsafe { PostMessageW(Some(HWND(raw as _)), msg, WPARAM(id), LPARAM(0)) };
+        };
+        let (frame_slot, pending, vt_config) = (latest.clone(), frame_pending.clone(), config.clone());
+        thread::spawn(move || {
+            // SAFETY: once, first on this thread.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let _ = kurrilo_vt::run(grid.0, grid.1, &vt_config, None, std::io::sink(), receiver, |frame| {
+                *frame_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+                if !pending.swap(true, Ordering::AcqRel) {
+                    post(WM_FRAME);
+                }
+            });
+        });
+        Ok(Self {
+            id,
+            grid,
+            bells: 0,
+            notices: 0,
+            copies: 0,
+            hushed: 0,
+            flashed: 0,
+            dismissed: HashSet::new(),
+            latest,
+            frame_pending,
+            shown: None,
+            search: None,
+            closed,
+            events,
+            shell,
+            launch: Some(kurrilo_pty::expand(raw_command)),
+            started: Instant::now(),
+            exit_code: Arc::new(Mutex::new(None)),
+            held: Some(HeldPane {
+                status: "Failed to start".into(),
+                focused: held::Button::Retry,
+            }),
+            pty: None,
         })
     }
 }
@@ -1001,26 +1105,46 @@ pub fn run(quick: bool) -> Result<()> {
                 .ok()
         })
         .flatten();
-    let pane = Pane::spawn(
+    let mut initial_command_errors = HashMap::new();
+    let default_shell = match first.as_deref() {
+        Some(first) => (Some(first), Shell::Other),
+        None => (
+            profile.command.as_deref(),
+            shell(
+                &config.profiles,
+                config.default_profile.as_deref(),
+                profile.command.as_deref(),
+            ),
+        ),
+    };
+    let pane = match Pane::spawn(
         hwnd,
         0,
         grid,
         renderer.cell_size(config.default_profile.as_deref()),
         profile,
-        match first.as_deref() {
-            Some(first) => (Some(first), Shell::Other),
-            None => (
-                profile.command.as_deref(),
-                shell(
-                    &config.profiles,
-                    config.default_profile.as_deref(),
-                    profile.command.as_deref(),
-                ),
-            ),
-        },
+        (default_shell.0, default_shell.1.clone()),
         None,
         control.as_ref().map(|(s, _)| s.name.as_str()),
-    )?;
+    ) {
+        Ok(p) => p,
+        Err(e) if e.downcast_ref::<Unstarted>().is_some() && default_shell.0.is_some() => {
+            let msg = e.to_string();
+            let p = Pane::spawn_failed(
+                hwnd,
+                0,
+                grid,
+                renderer.cell_size(config.default_profile.as_deref()),
+                profile,
+                default_shell.0.unwrap_or(""),
+                &msg,
+                default_shell.1,
+            )?;
+            initial_command_errors.insert(config.default_profile.clone(), ("Couldn't start command".into(), msg));
+            p
+        }
+        Err(e) => return Err(e),
+    };
     // HWND isn't Send; its value is valid to post to from any thread.
     let raw = hwnd.0 as isize;
     let post = move |msg| {
@@ -1087,6 +1211,7 @@ pub fn run(quick: bool) -> Result<()> {
         beeped: None,
         posted: 0,
         settings: None,
+        command_errors: initial_command_errors,
         clock: clock(),
         homes: [
             std::env::var("USERPROFILE").unwrap_or_default(),
@@ -1275,7 +1400,7 @@ pub(crate) fn read_config_file(file: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
-fn load_config(path: Option<&PathBuf>) -> (Config, Vec<String>) {
+pub(crate) fn load_config(path: Option<&PathBuf>) -> (Config, Vec<String>) {
     match path {
         Some(path) => {
             let (config, mut warnings) = kurrilo_config::load(
@@ -1841,7 +1966,21 @@ impl App {
                         }
                     }
                     let notice = frame.notice.clone();
+                    let held_detail = pane
+                        .held
+                        .is_some()
+                        .then(|| first_frame_line(frame))
+                        .filter(|s| !s.is_empty());
                     self.news(i, rang, posted, notice)?;
+                    if let Some(detail) = held_detail {
+                        let key = self.tabs[i].profile.clone();
+                        if let Some((headline, cur)) = self.command_errors.get(&key)
+                            && cur.is_empty()
+                        {
+                            let headline = headline.clone();
+                            self.record_command_error(key, headline, detail);
+                        }
+                    }
                 }
                 if named_blocked && self.conf(i).bell_features.attention {
                     self.flash();
@@ -1854,7 +1993,7 @@ impl App {
                     self.draw_if_ready()?;
                 }
             }
-            WM_EXITED => self.close_pane(wparam.0)?,
+            WM_EXITED => self.pane_exited(wparam.0)?,
             WM_CONTROL => {
                 while let Some(request) = self.control.as_ref().and_then(|(_, r)| r.try_recv().ok()) {
                     self.control_request(request);
@@ -2459,6 +2598,12 @@ impl App {
                 self.needle()?;
                 self.dirty = true;
             }
+            WM_CHAR
+                if self.palette.is_none()
+                    && self.menu.is_none()
+                    && self.naming.is_none()
+                    && !self.pane().search.as_ref().is_some_and(|s| s.focused)
+                    && self.pane().held.is_some() => {}
             WM_CHAR => self.typed(wparam.0 as u16)?,
             WM_KEYDOWN if self.palette.is_some() => {
                 let palette = self.palette.as_mut().unwrap();
@@ -2826,8 +2971,50 @@ impl App {
                     }
                 }
             }
+            WM_LBUTTONDOWN if self.pane().held.is_some() => {
+                let (x, y) = point(lparam);
+                let layout = held::Layout::new(self.focused_rect(), self.dpi);
+                if let Some(btn) = layout.hit(x, y) {
+                    let id = self.tab().focused;
+                    self.held_action(id, btn)?;
+                } else if !layout.contains(x, y) {
+                    self.mouse(msg, wparam, lparam)?;
+                }
+            }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
                 self.mouse(msg, wparam, lparam)?
+            }
+            WM_KEYDOWN
+                if self.palette.is_none()
+                    && self.menu.is_none()
+                    && self.naming.is_none()
+                    && !self.pane().search.as_ref().is_some_and(|s| s.focused)
+                    && self.pane().held.is_some() =>
+            {
+                let vk = VIRTUAL_KEY(wparam.0 as u16);
+                let m = mods();
+                let id = self.tab().focused;
+                if m == 0 && (vk == VK_RETURN || vk == VK_SPACE) {
+                    let _ = chars(self.hwnd);
+                    if let Some(btn) = self.pane().held.as_ref().map(|h| h.focused) {
+                        self.held_action(id, btn)?;
+                    }
+                } else if m == 0 && vk == VK_ESCAPE {
+                    let _ = chars(self.hwnd);
+                    self.held_action(id, held::Button::Close)?;
+                } else if m == 0 && vk == VK_E {
+                    let _ = chars(self.hwnd);
+                    self.held_action(id, held::Button::Edit)?;
+                } else if (vk == VK_TAB && (m & !SHIFT) == 0) || ((vk == VK_RIGHT || vk == VK_LEFT) && m == 0) {
+                    let _ = chars(self.hwnd);
+                    let back = vk == VK_LEFT || (vk == VK_TAB && (m & SHIFT) != 0);
+                    if let Some(h) = &mut self.pane_mut().held {
+                        h.focused = if back { h.focused.prev() } else { h.focused.next() };
+                    }
+                    self.dirty = true;
+                } else {
+                    return self.key(msg, wparam, lparam);
+                }
             }
             WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP
                 if self.palette.is_none()
@@ -2959,7 +3146,11 @@ impl App {
                         let _ = SetForegroundWindow(settings.hwnd);
                     },
                     (None, Some(path)) => {
-                        self.settings = Some(Settings::open(self.hwnd, path.clone(), &self.config.0)?)
+                        let mut s = Settings::open(self.hwnd, path.clone(), &self.config.0)?;
+                        for (prof, (headline, detail)) in &self.command_errors {
+                            s.set_command_error(prof.clone(), headline.clone(), detail.clone());
+                        }
+                        self.settings = Some(s);
                     }
                     // Windows always sets LOCALAPPDATA, so there is a config path.
                     (None, None) => {}
@@ -3504,18 +3695,143 @@ impl App {
             .and_then(|t| activity::local_folder(&t.pane().shown.as_ref()?.folder, &computer))
             .filter(|f| fixed(f) && Path::new(f).is_dir())
             .map(PathBuf::from);
-        let pane = Pane::spawn(
+        let pane = match Pane::spawn(
             self.hwnd,
             self.next_id,
             self.renderer.grid(rect, profile),
             self.renderer.cell_size(profile),
             config,
-            (config.command.as_deref(), shell),
+            (config.command.as_deref(), shell.clone()),
             folder,
             self.control.as_ref().map(|(s, _)| s.name.as_str()),
-        )?;
+        ) {
+            Ok(p) => {
+                let key = profile.map(str::to_string);
+                self.command_errors.remove(&key);
+                if let Some(s) = &mut self.settings {
+                    s.clear_command_error(&key);
+                }
+                p
+            }
+            Err(e) if e.downcast_ref::<Unstarted>().is_some() && config.command.is_some() => {
+                let msg = e.to_string();
+                let p = Pane::spawn_failed(
+                    self.hwnd,
+                    self.next_id,
+                    self.renderer.grid(rect, profile),
+                    self.renderer.cell_size(profile),
+                    config,
+                    config.command.as_deref().unwrap_or(""),
+                    &msg,
+                    shell,
+                )?;
+                self.record_command_error(profile.map(str::to_string), "Couldn't start command".into(), msg);
+                p
+            }
+            Err(e) => return Err(e),
+        };
         self.next_id += 1;
         Ok(pane)
+    }
+
+    /// Stores a profile command error and forwards it to the Settings window if open.
+    fn record_command_error(&mut self, profile: Option<String>, headline: String, detail: String) {
+        self.command_errors
+            .insert(profile.clone(), (headline.clone(), detail.clone()));
+        if let Some(s) = &mut self.settings {
+            s.set_command_error(profile, headline, detail);
+        }
+    }
+
+    /// Handles `WM_EXITED` for pane `id`: holds the pane open with the held-pane footer bar if a custom profile
+    /// `command` exited non-zero within 3 seconds of launch, otherwise closes the pane normally.
+    fn pane_exited(&mut self, id: usize) -> Result<()> {
+        let Some(ti) = self.tabs.iter().position(|t| t.panes.iter().any(|p| p.id == id)) else {
+            return Ok(());
+        };
+        let Some(pi) = self.tabs[ti].panes.iter().position(|p| p.id == id) else {
+            return Ok(());
+        };
+        let hold = {
+            let pane = &self.tabs[ti].panes[pi];
+            let code = *pane.exit_code.lock().unwrap_or_else(PoisonError::into_inner);
+            (pane.launch.is_some() && code != Some(0) && pane.started.elapsed() <= Duration::from_secs(3))
+                .then_some(code)
+        };
+        let Some(code) = hold else {
+            return self.close_pane(id);
+        };
+        let status = match code {
+            Some(c) => format!("Exited with code {c}"),
+            None => "Command exited unexpectedly".into(),
+        };
+        let headline = match code {
+            Some(c) => format!("Command exited with code {c}"),
+            None => "Command exited unexpectedly".into(),
+        };
+        let profile = self.tabs[ti].profile.clone();
+        let detail = {
+            let pane = &mut self.tabs[ti].panes[pi];
+            if let Some(frame) = pane.latest.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                pane.shown = Some(frame);
+            }
+            pane.pty = None;
+            pane.held = Some(HeldPane {
+                status,
+                focused: held::Button::Retry,
+            });
+            pane.shown.as_ref().map(first_frame_line).unwrap_or_default()
+        };
+        self.record_command_error(profile, headline, detail);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Executes an action from the held-pane footer bar (`Edit in Settings`, `Retry`, or `Close`).
+    fn held_action(&mut self, pane_id: usize, btn: held::Button) -> Result<()> {
+        let Some(ti) = self.tabs.iter().position(|t| t.panes.iter().any(|p| p.id == pane_id)) else {
+            return Ok(());
+        };
+        match btn {
+            held::Button::Close => self.close_pane(pane_id),
+            held::Button::Edit => {
+                let profile = self.tabs[ti].profile.clone();
+                if self.settings.is_none()
+                    && let Some(path) = self.config_path.clone()
+                {
+                    let mut s = Settings::open(self.hwnd, path, &self.config.0)?;
+                    for (prof, (headline, detail)) in &self.command_errors {
+                        s.set_command_error(prof.clone(), headline.clone(), detail.clone());
+                    }
+                    self.settings = Some(s);
+                }
+                if let Some(s) = &mut self.settings {
+                    s.open_profile_command(&self.config.0, profile.as_deref());
+                }
+                Ok(())
+            }
+            held::Button::Retry => {
+                let profile = self.tabs[ti].profile.clone();
+                let (room, line) = (self.renderer.content(), self.line());
+                let rect = self.tabs[ti]
+                    .layout(room, line)
+                    .into_iter()
+                    .find(|(id, _)| *id == pane_id)
+                    .map_or(room, |(_, r)| r);
+                let replacement = self.spawn_from(rect, profile.as_deref(), None)?;
+                let new_id = replacement.id;
+                let tab = &mut self.tabs[ti];
+                if let Some(pi) = tab.panes.iter().position(|p| p.id == pane_id) {
+                    tab.panes[pi] = replacement;
+                    tab.tree.replace(pane_id, new_id);
+                    if tab.focused == pane_id {
+                        tab.focused = new_id;
+                    }
+                }
+                self.dirty = true;
+                Ok(())
+            }
+        }
     }
 
     /// Gives pane `id` of the shown tab the keyboard, out of any zoom.
@@ -3539,7 +3855,9 @@ impl App {
             let pane = tab.panes.iter_mut().find(|p| p.id == id).unwrap();
             if grid != pane.grid {
                 pane.grid = grid;
-                pane.pty.resize(grid.0, grid.1)?;
+                if let Some(pty) = &pane.pty {
+                    pty.resize(grid.0, grid.1)?;
+                }
                 pane.events.send(Event::Resize {
                     cols: grid.0,
                     rows: grid.1,
@@ -4060,6 +4378,9 @@ impl App {
             }
         };
         for pane in &tab.panes {
+            if pane.held.is_some() {
+                consider(State::Failed);
+            }
             let Some(frame) = &pane.shown else { continue };
             for r in frame.statuses.iter() {
                 if matches!(r.doing, Doing::Working(_)) {
@@ -5109,7 +5430,8 @@ impl App {
             .layout(room, line)
             .into_iter()
             .filter_map(|(id, rect)| {
-                let frame = tab.panes.iter().find(|p| p.id == id)?.shown.as_ref()?;
+                let pane = tab.panes.iter().find(|p| p.id == id)?;
+                let frame = pane.shown.as_ref()?;
                 let (total, top, rows) = frame.scroll;
                 Some(PaneView {
                     frame,
@@ -5118,6 +5440,10 @@ impl App {
                     cursor_text: self.conf(self.active).cursor_text,
                     bar: id == tab.focused && self.bar || top + rows < total,
                     profile: tab.profile.as_deref(),
+                    held: pane.held.as_ref().map(|h| held::View {
+                        status: &h.status,
+                        focused: h.focused,
+                    }),
                 })
             })
             .collect();
