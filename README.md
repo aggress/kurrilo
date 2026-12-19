@@ -34,6 +34,9 @@ kurrilo detects remote [herdr](https://herdr.dev) and `tmux` sessions over SSH s
   - **Pane-aware drag-out:** select a filename or folder inside any `herdr` pane and drag it straight to Windows Explorer or another app; kurrilo resolves the pane's working directory (with preflight size and optional `.zip` checks) and streams it over SFTP.
   - **Zoomed and split panes:** handles active/zoomed workspaces and multi-pane layouts without needing `tmux -CC` control mode.
   - **Remote `herdr` requirement:** `herdr` **0.9.5** (or a later version that still speaks protocol 22) installed on the remote `PATH` (or `~/.local/bin/herdr`), since kurrilo runs `herdr api snapshot` and `herdr pane read` over your SSH login.
+
+![kurrilo driving a remote herdr session over SSH](docs/media/herdr-dark.png)
+
 - **`tmux`:**
   - Supports pane-aware remote drag-in, clipboard image paste, and drag-out across splits and zoomed windows in the same way.
   - Add `set -g allow-passthrough on` to `~/.tmux.conf` so kurrilo's OSC 6974 prompt/path updates pass through `tmux`.
