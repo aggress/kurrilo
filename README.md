@@ -202,6 +202,10 @@ Releases are currently unsigned; we will apply for free signing from [SignPath F
   - No built-in SSH client, multiplexer daemon, or `tmux -CC` control mode (delegates to Windows' `ssh.exe`/`sftp.exe` and works alongside `tmux`/`herdr`/`zellij`).
   - No telemetry, auto-updater daemon, or plugin runtime.
 
+## Why It Was Built (the human written section)
+
+Normally I'm a Mac user, but my home desktop still runs Windows 11 and the Windows Terminal I've always found lacking. On the Mac, Ghostty is where it's at, but there's no native Windows build. Mitchell Hashimoto, the legend that he is made libghostty-vt and I decided to build my own Windows terminal emulator around it. Kurrilo is very opinionated to my needs and tastes and could be missing a lot of things you may want. I genuinely use it as a daily driver and it's been fun to be the product designer, whilst Opus 5.5 and Gemini 4 Neon have done all the hard work.
+
 ## How It Was Built
 
 This codebase is written mostly by AI agents, directed, tested, and reviewed by Richard. Every release passes automated formatting, Clippy, unit/replay tests, `cargo-deny`, and Windows VM checks; security boundaries are documented in [docs/security-model.md](docs/security-model.md).
