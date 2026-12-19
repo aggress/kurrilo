@@ -21,4 +21,4 @@ Copy `shell-integration/kurrilo.bash` (or `kurrilo.zsh`) to the remote host and 
 [[ -f ~/.config/kurrilo/kurrilo.bash ]] && source ~/.config/kurrilo/kurrilo.bash
 ```
 
-For a line-by-line breakdown of what `kurrilo.bash` does and step-by-step instructions on dragging files in and out (including `Shift` + double-click drag-out, `herdr`/`tmux` setup, and clipboard image paste), see **[File Dragging & Remote Setup](file-dragging.md)**.
+For a line-by-line breakdown of what `kurrilo.bash` does and step-by-step instructions on dragging files in and out (including `Shift` + click drag-out, `herdr`/`tmux` setup, and clipboard image paste), see **[File Dragging & Remote Setup](file-dragging.md)**.

@@ -59,8 +59,7 @@ You can read the entire script before installing it at [`shell-integration/kurri
 ### Dragging a file or folder OUT (terminal → Windows Explorer)
 
 1. List the file or folder in your terminal (for example with `ls` or `ls -la`).
-2. **Hold `Shift` and double-click** on the filename or folder name to select it.
-   - *Tip:* If a filename contains spaces or special characters, **hold `Shift` and drag** across the full name to highlight it instead.
+2. **Hold `Shift` and click** on the filename or folder name to select it (or **hold `Shift` and drag** across a name that contains spaces).
    - *(Holding `Shift` bypasses mouse reporting inside `herdr`, `tmux`, `vim`, etc., so kurrilo makes a real text selection.)*
 3. **Click inside the highlighted selection and drag it out** of the kurrilo window onto Windows Explorer, your Desktop, or another app, then release.
 4. **What happens next:**
