@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Verify every GitHub Actions job is guarded with `github.repository == 'aggress/kurrilo'`.
+
+Prevents private clones (such as kurrilo-ops) from spending billable Actions minutes
+while keeping identical workflow files across kurrilo-ops and public aggress/kurrilo.
+
+Usage:
+  scripts/check-workflows [--self-test]
+"""
+import argparse, re, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+GUARD = "github.repository == 'aggress/kurrilo'"
+JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+IF_RE = re.compile(r"^    if:\s*(.+?)\s*$")
+
+
+def check_text(name: str, text: str) -> list[str]:
+    errors: list[str] = []
+    in_jobs = False
+    current_job: str | None = None
+    has_guard = False
+
+    def flush() -> None:
+        if current_job is not None and not has_guard:
+            errors.append(f"{name}: job `{current_job}` missing `if:` guard `{GUARD}`")
+
+    for line in text.splitlines():
+        if line == "jobs:":
+            in_jobs = True
+            continue
+        if in_jobs and line and not line.startswith(" "):
+            flush()
+            in_jobs = False
+            current_job = None
+            continue
+        if not in_jobs:
+            continue
+        m_job = JOB_RE.match(line)
+        if m_job:
+            flush()
+            current_job = m_job.group(1)
+            has_guard = False
+            continue
+        if current_job is not None:
+            m_if = IF_RE.match(line)
+            if m_if and GUARD in m_if.group(1):
+                has_guard = True
+
+    flush()
+    return errors
+
+
+def run_self_test() -> None:
+    bad = "jobs:\n  build:\n    runs-on: ubuntu-latest\n"
+    errs = check_text("bad.yml", bad)
+    assert len(errs) == 1 and "build" in errs[0], f"expected failure on unguarded job: {errs}"
+
+    good = f"jobs:\n  build:\n    if: {GUARD}\n    runs-on: ubuntu-latest\n  pr:\n    if: {GUARD} && github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n"
+    assert check_text("good.yml", good) == []
+    print("check-workflows self-test: PASS")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args()
+    if args.self_test:
+        run_self_test()
+        return
+
+    wf_dir = ROOT / ".github/workflows"
+    files = sorted(wf_dir.glob("*.yml"))
+    if not files:
+        sys.exit("check-workflows: no workflow files found")
+
+    errors: list[str] = []
+    for wf in files:
+        errors.extend(check_text(wf.name, wf.read_text(encoding="utf-8")))
+    if errors:
+        for e in errors:
+            print(f"FAIL: {e}", file=sys.stderr)
+        sys.exit(1)
+    print(f"check-workflows: OK ({len(files)} workflow files checked)")
+
+
+if __name__ == "__main__":
+    main()

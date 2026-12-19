@@ -15,6 +15,7 @@ env:
 
 jobs:
   build:
+    if: github.repository == 'aggress/kurrilo'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -44,6 +45,7 @@ jobs:
           path: target/package/kurrilo-*.zip
 
   sbom:
+    if: github.repository == 'aggress/kurrilo'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,6 +61,7 @@ jobs:
           path: dist/kurrilo.cdx.json
 
   msix:
+    if: github.repository == 'aggress/kurrilo'
     needs: [build]
     runs-on: windows-latest
     steps:
@@ -85,6 +88,7 @@ jobs:
           path: dist/kurrilo-*-x64.msix
 
   publish:
+    if: github.repository == 'aggress/kurrilo'
     needs: [build, sbom, msix]
     runs-on: ubuntu-latest
     permissions:

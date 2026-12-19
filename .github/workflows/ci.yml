@@ -21,7 +21,7 @@ env:
 
 jobs:
   dco:
-    if: github.event_name == 'pull_request'
+    if: github.repository == 'aggress/kurrilo' && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,6 +42,7 @@ jobs:
           exit "$missing"
 
   check:
+    if: github.repository == 'aggress/kurrilo'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,8 +68,13 @@ jobs:
           diff -u docs-site/src/configuration.md /tmp/configuration.md
       - name: Check release promotion guard
         run: python3 scripts/promote-release --self-test
+      - name: Check workflow repo guards
+        run: |
+          python3 scripts/check-workflows --self-test
+          python3 scripts/check-workflows
 
   supply-chain:
+    if: github.repository == 'aggress/kurrilo'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,6 +87,7 @@ jobs:
         run: cargo audit
 
   windows-cross:
+    if: github.repository == 'aggress/kurrilo'
     runs-on: ubuntu-latest
     strategy:
       matrix:
