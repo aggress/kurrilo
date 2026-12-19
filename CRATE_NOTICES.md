@@ -423,7 +423,7 @@ limitations under the License.
 
 ## Apache License 2.0
 
-Used by: kurrilo 0.21.1, kurrilo-config 0.21.1, kurrilo-helper 0.21.1, kurrilo-pty 0.21.1, kurrilo-render 0.21.1, kurrilo-vt 0.21.1, libghostty-vt 0.2.1, libghostty-vt-sys 0.2.1, int-enum 1.2.0, itoa 1.0.18, proc-macro2-diagnostics 0.10.1, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.228, serde_core 1.0.228, serde_derive 1.0.228, serde_json 1.0.157, syn 2.0.119, unicode-ident 1.0.27
+Used by: kurrilo 0.22.0, kurrilo-config 0.22.0, kurrilo-helper 0.22.0, kurrilo-pty 0.22.0, kurrilo-render 0.22.0, kurrilo-vt 0.22.0, libghostty-vt 0.2.1, libghostty-vt-sys 0.2.1, int-enum 1.2.0, itoa 1.0.18, proc-macro2-diagnostics 0.10.1, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.228, serde_core 1.0.228, serde_derive 1.0.228, serde_json 1.0.157, syn 2.0.119, unicode-ident 1.0.27
 
 ```
 Apache License
