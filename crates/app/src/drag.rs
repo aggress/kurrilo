@@ -8,7 +8,7 @@ use std::mem::ManuallyDrop;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use kurrilo_config::DragFolderZip;
@@ -25,11 +25,13 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, DrawTextW, GdiFlush, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW};
+use windows::Win32::System::Com::Marshal::{CoMarshalInterThreadInterfaceInStream, CoUnmarshalInterface};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemAlloc, DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink,
-    IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, ISequentialStream_Impl, IStream, IStream_Impl,
-    LOCKTYPE, STATFLAG, STATFLAG_NONAME, STATSTG, STGC, STGMEDIUM, STGMEDIUM_0, STGTY_STREAM, STREAM_SEEK,
-    STREAM_SEEK_CUR, STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoTaskMemAlloc,
+    CoUninitialize, DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
+    IEnumFORMATETC, IEnumSTATDATA, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATFLAG_NONAME,
+    STATSTG, STGC, STGMEDIUM, STGMEDIUM_0, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_SET, TYMED_HGLOBAL,
+    TYMED_ISTREAM,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -37,7 +39,6 @@ use windows::Win32::System::Ole::{
     CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, IDropSource, IDropSource_Impl,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CLSID_DragDropHelper, DROPFILES, FD_ATTRIBUTES,
@@ -45,31 +46,17 @@ use windows::Win32::UI::Shell::{
     IDataObjectAsyncCapability_Impl, IDragSourceHelper, IShellItem, SHCreateDataObject, SHCreateItemFromParsingName,
     SHCreateStdEnumFmtEtc, SHDRAGIMAGE, SHDoDragDrop,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, GetWindowThreadProcessId, MSG, NONCLIENTMETRICSW, PostMessageW, PostQuitMessage,
-    SPI_GETNONCLIENTMETRICS, TranslateMessage, WM_APP,
-};
+use windows::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, PostMessageW, SPI_GETNONCLIENTMETRICS, WM_APP};
 use windows::core::{AgileReference, BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, implement, w};
 
 /// A fetch for a drag ended: failures go in `FAILED` and completed copies `(file, host)` in `COPIED`.
 pub(crate) const WM_GOT: u32 = WM_APP + 10;
 /// Live drag-out progress updated in `PROGRESS` (`None` when idle).
 pub(crate) const WM_DRAG_PROGRESS: u32 = WM_APP + 12;
-/// Remote folder drag-out `.zip` preflight prompt posted to kurrilo's UI thread (`K-107`).
-pub(crate) const WM_ASK_FOLDER_ZIP: u32 = WM_APP + 13;
-
-pub(crate) struct FolderZipRequest {
-    pub host: String,
-    pub folder: String,
-    pub size: String,
-    pub files: usize,
-    pub tx: std::sync::mpsc::SyncSender<Option<bool>>,
-}
 
 pub(crate) static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub(crate) static COPIED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 pub(crate) static PROGRESS: Mutex<Option<Option<u8>>> = Mutex::new(None);
-pub(crate) static FOLDER_ZIP_REQ: Mutex<Option<FolderZipRequest>> = Mutex::new(None);
 
 /// urlmon.h's URLZONE_INTERNET (Mark-of-the-Web ZoneId=3, DECISIONS N).
 const URLZONE_INTERNET: u32 = 3;
@@ -163,60 +150,91 @@ pub(crate) fn out(
             }
         };
         let has_local_file = item.is_some();
-        let inner = match item {
-            Some(data) => data,
-            None => SHCreateDataObject(None, None, None)?,
-        };
         let bytes: Vec<u8> = text
             .replace('\n', "\r\n")
             .encode_utf16()
             .chain([0])
             .flat_map(u16::to_le_bytes)
             .collect();
-        set(&inner, CF_UNICODETEXT.0, &bytes, -1)?;
 
         let remote = match source {
-            Some(Source::Remote { host, path }) => Some((host, path, None)),
+            Some(Source::Remote { host, path }) => Some((host.clone(), path.clone(), None)),
             Some(Source::Herdr {
                 host,
                 name,
                 screen,
                 cells,
-            }) => Some((host, name, Some((screen.clone(), *cells)))),
+            }) => Some((host.clone(), name.clone(), Some((screen.clone(), *cells)))),
             _ => None,
         };
 
         let data: IDataObject = if let Some((host, path, herdr)) = remote {
-            // Tag remote drag-outs with Mark-of-the-Web (ZoneId=3) without raising Windows'
-            // "from this website" prompt (DECISIONS N: "Tag it, no prompt").
-            let _ = set(
-                &inner,
-                format(w!("ZoneIdentifier")),
-                &URLZONE_INTERNET.to_le_bytes(),
-                -1,
-            );
             let dir = std::env::temp_dir().join(format!(
                 "kurrilo-get-{}",
                 crate::win::secret().ok_or(windows::core::Error::from(E_FAIL))?
             ));
-            RemoteData {
-                inner: AgileReference::new(&inner)?,
-                hwnd: hwnd.0 as isize,
-                host: host.to_string(),
-                path: path.to_string(),
-                herdr,
-                max_bytes,
-                folder_zip,
-                dropped: dropped.clone(),
-                async_mode: AtomicBool::new(true),
-                in_operation: AtomicBool::new(false),
-                dir: Arc::new(TempDir(dir)),
-                resolved: Mutex::new(None),
-                fmt_desc: format(CFSTR_FILEDESCRIPTORW),
-                fmt_contents: format(CFSTR_FILECONTENTS),
-            }
-            .into()
+            // Construct RemoteData and its inner shell data object in the process-wide MTA and marshal via
+            // CoMarshalInterThreadInterfaceInStream (not AgileReference, which bypasses marshaling for
+            // windows-core's IAgileObject). That gives SHDoDragDrop a real STA->MTA proxy so Explorer's
+            // cross-process GetData calls run on a COM MTA RPC worker thread instead of kurrilo's UI thread.
+            ensure_mta()?;
+            let hwnd_raw = hwnd.0 as isize;
+            let dropped_for_mta = dropped.clone();
+            let fmt_desc = format(CFSTR_FILEDESCRIPTORW);
+            let fmt_contents = format(CFSTR_FILECONTENTS);
+            let fmt_zone = format(w!("ZoneIdentifier"));
+            let stream_raw = std::thread::Builder::new()
+                .name("drag-mta".into())
+                .spawn(move || -> windows::core::Result<usize> {
+                    struct ComGuard;
+                    impl Drop for ComGuard {
+                        fn drop(&mut self) {
+                            // SAFETY: paired with CoInitializeEx below on this thread.
+                            unsafe { CoUninitialize() };
+                        }
+                    }
+                    // SAFETY: initializing COM MTA on this dedicated helper thread (inside outer unsafe).
+                    CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+                    let _com = ComGuard;
+                    // SAFETY: creating an empty shell data object in the MTA.
+                    let inner = SHCreateDataObject(None, None, None)?;
+                    set(&inner, CF_UNICODETEXT.0, &bytes, -1)?;
+                    // Tag remote drag-outs with Mark-of-the-Web (ZoneId=3) without raising Windows'
+                    // "from this website" prompt (DECISIONS N: "Tag it, no prompt").
+                    let _ = set(&inner, fmt_zone, &URLZONE_INTERNET.to_le_bytes(), -1);
+                    let obj: IDataObject = RemoteData {
+                        inner: AgileReference::new(&inner)?,
+                        hwnd: hwnd_raw,
+                        host,
+                        path,
+                        herdr,
+                        max_bytes,
+                        folder_zip,
+                        dropped: dropped_for_mta,
+                        async_mode: AtomicBool::new(true),
+                        in_operation: AtomicBool::new(false),
+                        dir: Arc::new(TempDir(dir)),
+                        resolved: Mutex::new(None),
+                        fmt_desc,
+                        fmt_contents,
+                    }
+                    .into();
+                    let stream = CoMarshalInterThreadInterfaceInStream(&IDataObject::IID, &obj)?;
+                    Ok(stream.into_raw() as usize)
+                })
+                .map_err(|_| windows::core::Error::from(E_FAIL))?
+                .join()
+                .map_err(|_| windows::core::Error::from(E_FAIL))??;
+            // SAFETY: stream_raw came from CoMarshalInterThreadInterfaceInStream; IStream::from_raw owns the single ref
+            // and drops it after CoUnmarshalInterface produces an STA->MTA proxy to RemoteData.
+            let stream = IStream::from_raw(stream_raw as *mut c_void);
+            CoUnmarshalInterface::<_, IDataObject>(&stream)?
         } else {
+            let inner = match item {
+                Some(data) => data,
+                None => SHCreateDataObject(None, None, None)?,
+            };
+            set(&inner, CF_UNICODETEXT.0, &bytes, -1)?;
             if let Ok(async_) = inner.cast::<IDataObjectAsyncCapability>() {
                 let _ = async_.SetAsyncMode(true);
             }
@@ -257,59 +275,22 @@ fn post_progress(hwnd: isize, pct: Option<Option<u8>>) {
     let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_DRAG_PROGRESS, WPARAM(0), LPARAM(0)) };
 }
 
-/// Shows kurrilo's custom dark-theme folder-zip dialog on the UI thread and waits for the user's choice.
+/// Keeps the process-wide COM MTA apartment alive for `RemoteData` objects after their creator thread exits.
+fn ensure_mta() -> windows::core::Result<()> {
+    static MTA: OnceLock<usize> = OnceLock::new();
+    if MTA.get().is_some() {
+        return Ok(());
+    }
+    // SAFETY: process-lifetime MTA usage increment; cookie is intentionally held until process exit.
+    let cookie = unsafe { CoIncrementMTAUsage()? };
+    let _ = MTA.set(cookie.0 as usize);
+    Ok(())
+}
+
+/// Shows kurrilo's standalone dark-theme folder-zip prompt and waits for the user's choice.
 /// Returns `Some(true)` for `.zip`, `Some(false)` for unpacked, or `None` on Cancel / window close.
 fn ask_folder_zip(hwnd: isize, host: &str, folder: &str, size: String, files: usize) -> Option<bool> {
-    if crate::win::is_closing() {
-        return None;
-    }
-    let target = HWND(hwnd as _);
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    *FOLDER_ZIP_REQ.lock().unwrap_or_else(PoisonError::into_inner) = Some(FolderZipRequest {
-        host: host.to_string(),
-        folder: folder.to_string(),
-        size,
-        files,
-        tx,
-    });
-    // SAFETY: posting to a window that may already be gone returns Err, in which case we clear the request.
-    if unsafe { PostMessageW(Some(target), WM_ASK_FOLDER_ZIP, WPARAM(0), LPARAM(0)) }.is_err() {
-        *FOLDER_ZIP_REQ.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        return None;
-    }
-    // COM STA dispatches IDataObject::GetData on kurrilo's UI thread; pump a nested message loop when
-    // running on the window's thread so WM_ASK_FOLDER_ZIP and user input don't deadlock.
-    // SAFETY: standard Win32 thread/message-loop APIs on the current thread.
-    let on_ui_thread = unsafe { GetWindowThreadProcessId(target, None) == GetCurrentThreadId() };
-    if on_ui_thread {
-        let mut msg = MSG::default();
-        loop {
-            match rx.try_recv() {
-                Ok(choice) => return choice,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-            if crate::win::is_closing() {
-                *FOLDER_ZIP_REQ.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                return None;
-            }
-            // SAFETY: standard Win32 message loop for the current STA thread.
-            let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-            if got.0 <= 0 {
-                if got.0 == 0 {
-                    // Re-post WM_QUIT so the outer run loop exits cleanly.
-                    unsafe { PostQuitMessage(msg.wParam.0 as i32) };
-                }
-                *FOLDER_ZIP_REQ.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                return None;
-            }
-            unsafe {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-    }
-    rx.recv().ok().flatten()
+    crate::drag_dialog::ask(HWND(hwnd as _), host, folder, size, files)
 }
 
 /// Checks that `%TEMP%`'s drive has at least `needed + 64 MiB` free bytes before fetching.
@@ -330,7 +311,7 @@ fn check_temp_space(dir: &Path, needed: u64) -> Result<(), String> {
 
 /// Data object for remote file/folder drag-out: delegates drag-image and text formats to `inner`, and resolves
 /// `CFSTR_FILEDESCRIPTORW` + `CFSTR_FILECONTENTS` lazily on drop (on Explorer's async background thread).
-#[implement(IDataObject, IDataObjectAsyncCapability)]
+#[implement(IDataObject, IDataObjectAsyncCapability, Agile = false)]
 struct RemoteData {
     inner: AgileReference<IDataObject>,
     hwnd: isize,

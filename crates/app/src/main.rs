@@ -8,6 +8,8 @@ mod copy;
 #[cfg(windows)]
 mod drag;
 #[cfg(windows)]
+mod drag_dialog;
+#[cfg(windows)]
 mod herdr;
 #[cfg(windows)]
 mod png;

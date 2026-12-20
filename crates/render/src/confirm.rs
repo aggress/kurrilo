@@ -348,6 +348,15 @@ impl FolderZipLayout {
         }
     }
 
+    /// Card-sized layout anchored at `(0, 0)` for a standalone popup window.
+    pub fn popup(dpi: u32) -> Self {
+        let dip = dpi as f32 / 96.0;
+        let mut l = Self::new(dpi, (540.0 * dip, 400.0 * dip), 0.0);
+        l.left = 0.0;
+        l.top = 0.0;
+        l
+    }
+
     pub fn card(&self) -> [f32; 4] {
         [self.left, self.top, self.left + self.width, self.top + self.height]
     }

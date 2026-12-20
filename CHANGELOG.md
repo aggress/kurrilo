@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.2] - 2026-12-20
+
+### Fixed
+- Fixed a deadlock when dragging out large remote folders under `drag-folder-zip = ask` that hung both Windows File Explorer and kurrilo without showing the confirmation dialog: `RemoteData` now runs in the process-wide COM MTA (`Agile = false`, marshaled via `CoMarshalInterThreadInterfaceInStream` + `CoUnmarshalInterface`) and shows kurrilo's dark-theme folder-zip prompt in a standalone top-level popup window (`crates/app/src/drag_dialog.rs`) independent of `SHDoDragDrop`'s COM modal loop.
+- Fixed the Settings sidebar footer version label clipping (`v0.22.1` rendering as `1`) by measuring and drawing with the leading-aligned 11 DIP text format instead of the trailing-aligned shortcut format.
+
 ## [0.22.1] - 2026-12-20
 
 ### Added
