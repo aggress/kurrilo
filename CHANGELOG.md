@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.3] - 2026-12-20
+
+### Added
+- Added Microsoft Store install link (`https://apps.microsoft.com/detail/9MV5KFH23RDZ` / `winget install 9MV5KFH23RDZ`) as the primary recommended install method in `README.md` (`K-103`).
+
+### Fixed
+- Fixed live remote drag-out progress not appearing in the activity line during transfer (`post_progress` now triggers `WM_PAINT` via `InvalidateRect` so updates paint even while `SHDoDragDrop` is inside COM's modal wait loop, active file-transfer progress takes priority over background OSC 7501 `Working` items in `Part::Progress`, and drag-out progress is scoped to the active tab only).
+- Hardened `Renderer::measure()` to force leading alignment on temporary DirectWrite layouts so trailing- or center-aligned formats never measure as ~0 width.
+- Upgraded all three README drag-and-drop GIFs to crisp antialiased TrueType `DejaVu Sans` typography.
+
 ## [0.22.2] - 2026-12-20
 
 ### Fixed

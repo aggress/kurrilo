@@ -601,9 +601,6 @@ impl Tab {
         if let Some((progress, _)) = self.copy.as_ref().and_then(Copy::progress) {
             return Some(progress);
         }
-        if let Some(percent) = *crate::drag::PROGRESS.lock().unwrap_or_else(PoisonError::into_inner) {
-            return Some(Progress { percent, error: false });
-        }
         [self.pane()].into_iter().chain(&self.panes).find_map(|p| {
             let frame = p.shown.as_ref()?;
             frame.progress.or(match frame.status {
@@ -621,9 +618,6 @@ impl Tab {
     fn root_progress(&self) -> Option<Progress> {
         if let Some((progress, _)) = self.copy.as_ref().and_then(Copy::progress) {
             return Some(progress);
-        }
-        if let Some(percent) = *crate::drag::PROGRESS.lock().unwrap_or_else(PoisonError::into_inner) {
-            return Some(Progress { percent, error: false });
         }
         [self.pane()].into_iter().chain(&self.panes).find_map(|p| {
             let frame = p.shown.as_ref()?;
@@ -5462,6 +5456,8 @@ impl App {
             // Taken first: the menu's names borrow only `block`, so the scene leaves the renderer free.
             let menu_layout = self.menu_layout().0;
             let config = &self.config.0;
+            let drag_p = (*crate::drag::PROGRESS.lock().unwrap_or_else(PoisonError::into_inner))
+                .map(|percent| Progress { percent, error: false });
             let scene = Scene {
                 panes,
                 dividers: if tab.zoomed {
@@ -5541,7 +5537,13 @@ impl App {
                     .map(|(i, t)| tabs::Tab {
                         title: t.title(),
                         state: self.tab_state(i),
-                        progress: t.progress(),
+                        progress: t
+                            .copy
+                            .as_ref()
+                            .and_then(Copy::progress)
+                            .map(|(p, _)| p)
+                            .or_else(|| (i == self.active).then_some(drag_p).flatten())
+                            .or_else(|| t.progress()),
                         shell: t
                             .name
                             .as_ref()
@@ -5579,7 +5581,13 @@ impl App {
                         .map(|(i, n)| (i, n.title.as_str(), n.body.as_str())),
                     parts: &config.profile(tab.profile.as_deref()).activity_line,
                     front: Front {
-                        progress: tab.root_progress(),
+                        progress: tab
+                            .copy
+                            .as_ref()
+                            .and_then(Copy::progress)
+                            .map(|(p, _)| p)
+                            .or(drag_p)
+                            .or_else(|| tab.root_progress()),
                         working: &working,
                         pwd: pane.shown.as_ref().map_or("", |f| &f.pwd),
                         homes: &self.homes,

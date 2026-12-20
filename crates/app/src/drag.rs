@@ -22,7 +22,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DIB_RGB_COLORS,
     DRAW_TEXT_FORMAT, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, GdiFlush, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DeleteObject, DrawTextW, GdiFlush, InvalidateRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW};
 use windows::Win32::System::Com::Marshal::{CoMarshalInterThreadInterfaceInStream, CoUnmarshalInterface};
@@ -271,8 +271,13 @@ pub(crate) fn out(
 
 fn post_progress(hwnd: isize, pct: Option<Option<u8>>) {
     *PROGRESS.lock().unwrap_or_else(PoisonError::into_inner) = pct;
-    // SAFETY: posting to a window that may already be gone only fails, which is harmless.
-    let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_DRAG_PROGRESS, WPARAM(0), LPARAM(0)) };
+    let target = HWND(hwnd as _);
+    // SAFETY: posting/invalidating a window that may already be gone only fails, which is harmless.
+    // InvalidateRect triggers WM_PAINT even while SHDoDragDrop is inside COM's modal wait loop (which filters WM_APP).
+    unsafe {
+        let _ = PostMessageW(Some(target), WM_DRAG_PROGRESS, WPARAM(0), LPARAM(0));
+        let _ = InvalidateRect(Some(target), None, false);
+    }
 }
 
 /// Keeps the process-wide COM MTA apartment alive for `RemoteData` objects after their creator thread exits.

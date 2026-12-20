@@ -1068,11 +1068,15 @@ impl Renderer {
     fn measure(&self, s: &str, format: &IDWriteTextFormat) -> f32 {
         let s: Vec<u16> = s.encode_utf16().collect();
         let mut metrics = DWRITE_TEXT_METRICS::default();
-        // SAFETY: DirectWrite with a live format.
+        // SAFETY: DirectWrite with a live format. Force leading alignment on the temporary layout so
+        // trailing- or center-aligned formats never measure as ~0 width under f32::MAX.
         let measured = unsafe {
             self.dwrite
                 .CreateTextLayout(&s, format, f32::MAX, f32::MAX)
-                .and_then(|layout| layout.GetMetrics(&mut metrics))
+                .and_then(|layout| {
+                    let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    layout.GetMetrics(&mut metrics)
+                })
         };
         measured.map_or(0.0, |()| metrics.widthIncludingTrailingWhitespace)
     }
@@ -4032,27 +4036,6 @@ impl Renderer {
                             )?,
                             None => continue,
                         },
-                        Part::Progress if !front.working.is_empty() => {
-                            // Named working sessions (OSC 7501): dot-separated within half the bar, "+N" for the rest.
-                            let measure = |s: &str| width(&text(s), &f[17]).map(|w| w.min(room / 4.0));
-                            let plus = |n: usize| if n == 0 { String::new() } else { format!(" +{n}") };
-                            let count = front.working.len();
-                            let (mut runs, mut used) = (vec![], 0.0);
-                            for (i, name) in front.working.iter().enumerate() {
-                                let sep = if i == 0 { "" } else { " · " };
-                                let next = used + measure(sep)? + measure(name)?;
-                                if i > 0 && next + measure(&plus(count - i - 1))? > room / 2.0 {
-                                    break;
-                                }
-                                runs.extend([(sep.into(), dim), (name.clone(), white(1.0))]);
-                                used = next;
-                            }
-                            let shown = runs.len() / 2;
-                            if count > shown {
-                                runs.push((plus(count - shown), dim));
-                            }
-                            item(Some(Icon::State(State::Running(None))), runs, None)?
-                        }
                         Part::Progress => match front.progress {
                             Some(p) => item(
                                 Some(Icon::State(if p.error {
@@ -4063,6 +4046,27 @@ impl Renderer {
                                 vec![(p.percent.map_or("working".into(), |p| format!("{p}%")), dim)],
                                 None,
                             )?,
+                            None if !front.working.is_empty() => {
+                                // Named working sessions (OSC 7501): dot-separated within half the bar, "+N" for the rest.
+                                let measure = |s: &str| width(&text(s), &f[17]).map(|w| w.min(room / 4.0));
+                                let plus = |n: usize| if n == 0 { String::new() } else { format!(" +{n}") };
+                                let count = front.working.len();
+                                let (mut runs, mut used) = (vec![], 0.0);
+                                for (i, name) in front.working.iter().enumerate() {
+                                    let sep = if i == 0 { "" } else { " · " };
+                                    let next = used + measure(sep)? + measure(name)?;
+                                    if i > 0 && next + measure(&plus(count - i - 1))? > room / 2.0 {
+                                        break;
+                                    }
+                                    runs.extend([(sep.into(), dim), (name.clone(), white(1.0))]);
+                                    used = next;
+                                }
+                                let shown = runs.len() / 2;
+                                if count > shown {
+                                    runs.push((plus(count - shown), dim));
+                                }
+                                item(Some(Icon::State(State::Running(None))), runs, None)?
+                            }
                             None => continue,
                         },
                         Part::LastCommand => match front.last {
