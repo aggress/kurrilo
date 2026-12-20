@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-20
+
 ### Added
 - Custom dark-theme in-app confirmation dialog for remote folder drag-out `.zip` preflight (`Download as .zip` / `Download unpacked` / `Cancel`), replacing Windows' native `MessageBoxW` (`K-107`).
 - Right-clicking the empty titlebar area beside multiple tabs now opens the profiles & settings menu (matching single-tab mode).
+- Dedicated `File Dragging & Remote Setup` documentation page (`docs-site/src/file-dragging.md`) covering `~/.bashrc` setup, what is inside `kurrilo.bash`, and `Shift` + click drag-out instructions.
 
 ### Fixed
 - Remote drag-out `"Not found"` errors now show the resolved remote path and hint about `sudo` / `root` shells (`Not found: <path> — if in sudo, exit sudo or drag full path`).
