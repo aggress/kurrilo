@@ -65,6 +65,7 @@ You can read the entire script before installing it at [`shell-integration/kurri
 4. **What happens next:**
    - **Single file:** kurrilo resolves the active pane's working directory (including the exact `herdr` or `tmux` split pane under your selection), fetches the file over Windows' built-in `sftp.exe`, tags it with Windows' Mark-of-the-Web (`Zone.Identifier`, `ZoneId=3`), and drops it into Explorer with no extra security prompt.
    - **Folder:** kurrilo runs a quick preflight showing the file count and total size. Depending on your **Settings → Appearance → File transfers** (`drag-folder-zip`: *Ask when large*, *Always zip*, or *Never zip*, and `drag-max-size`, default `1024 MB`), it downloads the folder unpacked or as a `.zip` archive, showing live transfer progress in the activity line.
+   - *Note on `sudo` / `root` shells:* Inside `herdr` or `tmux`, Linux prevents your normal user from reading `/proc/<pid>/cwd` of a `root` shell, so relative filenames dragged from a `sudo` prompt resolve against your pre-`sudo` directory. Exit `sudo` first or drag an absolute path (e.g. `/var/tmp/file.png`).
 
 ### Dragging files IN (Windows Explorer → terminal)
 

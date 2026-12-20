@@ -180,6 +180,10 @@ const EDGE: COLORREF = COLORREF(0x5C_56_54);
 
 /// Set once the window is gone, so the background threads' expected errors don't raise a fatal box.
 static CLOSING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_closing() -> bool {
+    CLOSING.load(Ordering::Relaxed)
+}
 /// How many tabs there are, for hit-testing outside App.
 static TABS: AtomicUsize = AtomicUsize::new(1);
 /// This is the quick terminal's resident: no caption to drag, and closing hides.
@@ -360,6 +364,17 @@ struct Confirm {
     opened: Instant,
 }
 
+/// Active custom dark-theme remote folder `.zip` preflight dialog (K-107).
+struct FolderZipPrompt {
+    host: String,
+    folder: String,
+    size: String,
+    files: usize,
+    focused: confirm::FolderZipButton,
+    hovered: Option<confirm::FolderZipButton>,
+    tx: std::sync::mpsc::SyncSender<Option<bool>>,
+}
+
 /// Completed background `herdr` folder lookup for a file drop.
 struct DropPlan {
     pane: usize,
@@ -502,6 +517,8 @@ pub(crate) struct App {
     clock: String,
     homes: [String; 2],
     confirm: Option<Confirm>,
+    /// Active custom dark-theme remote folder `.zip` preflight dialog (K-107).
+    folder_zip: Option<FolderZipPrompt>,
     pending_drop: Option<PendingDrop>,
     paste: Option<PasteConfirm>,
     /// The pane files are dragged over.
@@ -1218,6 +1235,7 @@ pub fn run(quick: bool) -> Result<()> {
             std::env::var("USERNAME").map_or(String::new(), |u| format!("/home/{u}")),
         ],
         confirm: None,
+        folder_zip: None,
         pending_drop: None,
         paste: None,
         dropping: None,
@@ -1758,6 +1776,9 @@ fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
         _ if QUICK.load(Ordering::Relaxed) && msg == quick::taskbar_created() => quick::tray(hwnd, true),
         WM_DESTROY => {
             CLOSING.store(true, Ordering::Relaxed);
+            *crate::drag::FOLDER_ZIP_REQ
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
             if QUICK.load(Ordering::Relaxed) {
                 quick::tray(hwnd, false);
             }
@@ -2002,6 +2023,37 @@ impl App {
             crate::drag::WM_DRAG_PROGRESS => {
                 self.job(self.active, None)?;
             }
+            crate::drag::WM_ASK_FOLDER_ZIP => {
+                if let Some(req) = crate::drag::FOLDER_ZIP_REQ
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                {
+                    if let Some(prev) = self.folder_zip.take() {
+                        let _ = prev.tx.try_send(None);
+                    }
+                    self.folder_zip = Some(FolderZipPrompt {
+                        host: req.host,
+                        folder: req.folder,
+                        size: req.size,
+                        files: req.files,
+                        focused: confirm::FolderZipButton::Zip,
+                        hovered: None,
+                        tx: req.tx,
+                    });
+                    if self.quick.as_ref().is_some_and(|q| !q.shown) {
+                        self.quick_show(true)?;
+                    }
+                    // SAFETY: hwnd is this live window; restore if minimized and bring forward for the prompt.
+                    unsafe {
+                        if windows::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd).as_bool() {
+                            let _ = ShowWindow(self.hwnd, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
+                        }
+                        let _ = SetForegroundWindow(self.hwnd);
+                    }
+                    self.draw()?;
+                }
+            }
             crate::drag::WM_GOT => {
                 self.job(self.active, None)?;
                 let failed = std::mem::take(&mut *crate::drag::FAILED.lock().unwrap_or_else(PoisonError::into_inner));
@@ -2084,6 +2136,7 @@ impl App {
                 let Some(plan) = plan.filter(|p| {
                     self.tab().panes.iter().any(|pane| pane.id == p.pane)
                         && self.confirm.is_none()
+                        && self.folder_zip.is_none()
                         && self.paste.is_none()
                         && self.tab().copying().is_none()
                 }) else {
@@ -2160,6 +2213,74 @@ impl App {
             // The drop box takes the keys and clicks: Enter or Copy copies once it has waited, Esc, Cancel or a
             // click outside cancels, and clicking the destination box edits the remote folder. System keys,
             // Alt+F4 among them, keep their default.
+            WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR if self.folder_zip.is_some() => return Ok(false),
+            WM_CHAR | WM_KEYUP if self.folder_zip.is_some() => return Ok(true),
+            WM_KEYDOWN if self.folder_zip.is_some() => {
+                let vk = VIRTUAL_KEY(wparam.0 as u16);
+                let repeat = (lparam.0 & (1 << 30)) != 0;
+                if vk == VK_ESCAPE {
+                    let _ = chars(self.hwnd);
+                    self.taken = Some(vk.0);
+                    self.resolve_folder_zip(None)?;
+                } else if (vk == VK_RETURN || vk == VK_SPACE) && !repeat {
+                    let _ = chars(self.hwnd);
+                    self.taken = Some(vk.0);
+                    let choice = match self.folder_zip.as_ref().unwrap().focused {
+                        confirm::FolderZipButton::Zip => Some(true),
+                        confirm::FolderZipButton::Unpacked => Some(false),
+                        confirm::FolderZipButton::Cancel => None,
+                    };
+                    self.resolve_folder_zip(choice)?;
+                } else if vk == VK_TAB || vk == VK_LEFT || vk == VK_RIGHT {
+                    let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+                    let back = vk == VK_LEFT || (vk == VK_TAB && shift);
+                    if let Some(z) = &mut self.folder_zip {
+                        z.focused = if back { z.focused.prev() } else { z.focused.next() };
+                    }
+                    self.draw()?;
+                }
+            }
+            WM_MOUSEMOVE if self.folder_zip.is_some() => {
+                let (x, y) = point(lparam);
+                let hit = self.renderer.folder_zip_layout().button_at(x, y);
+                if let Some(z) = &mut self.folder_zip
+                    && z.hovered != hit
+                {
+                    z.hovered = hit;
+                    self.draw()?;
+                }
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT && self.folder_zip.is_some() => {
+                let over = self.folder_zip.as_ref().is_some_and(|z| z.hovered.is_some());
+                // SAFETY: stock system cursors.
+                unsafe {
+                    let _ = SetCursor(
+                        LoadCursorW(
+                            None,
+                            if over {
+                                windows::Win32::UI::WindowsAndMessaging::IDC_HAND
+                            } else {
+                                IDC_ARROW
+                            },
+                        )
+                        .ok(),
+                    );
+                }
+                return Ok(true);
+            }
+            WM_LBUTTONDOWN if self.folder_zip.is_some() => {
+                let (x, y) = point(lparam);
+                if let Some(btn) = self.renderer.folder_zip_layout().button_at(x, y) {
+                    let choice = match btn {
+                        confirm::FolderZipButton::Zip => Some(true),
+                        confirm::FolderZipButton::Unpacked => Some(false),
+                        confirm::FolderZipButton::Cancel => None,
+                    };
+                    self.resolve_folder_zip(choice)?;
+                }
+            }
+            WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL
+                if self.folder_zip.is_some() => {}
             WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR if self.confirm.is_some() => return Ok(false),
             WM_KEYDOWN if self.confirm.is_some() => {
                 let vk = VIRTUAL_KEY(wparam.0 as u16);
@@ -2420,7 +2541,11 @@ impl App {
             }
             WM_ACTIVATE => {
                 self.foreground = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
-                if !self.foreground && self.config.0.quick.autohide && self.quick.as_ref().is_some_and(|q| q.shown) {
+                if !self.foreground
+                    && self.folder_zip.is_none()
+                    && self.config.0.quick.autohide
+                    && self.quick.as_ref().is_some_and(|q| q.shown)
+                {
                     self.quick.as_mut().unwrap().autohid = Some(Instant::now());
                     self.quick_show(false)?;
                 }
@@ -2905,12 +3030,12 @@ impl App {
             WM_RBUTTONUP if self.right_strip => {
                 self.right_strip = false;
             }
-            // Right-clicking the 1-tab titlebar opens the profiles & settings menu at the cursor.
+            // Right-clicking the titlebar caption (1 tab or empty space beside multiple tabs) opens the profiles & settings menu at the cursor.
             WM_NCRBUTTONDOWN
                 if wparam.0 == HTCAPTION as usize
-                    && self.tabs.len() == 1
                     && self.quick.is_none()
                     && self.confirm.is_none()
+                    && self.folder_zip.is_none()
                     && self.paste.is_none()
                     && self.keys.is_none() =>
             {
@@ -2927,9 +3052,9 @@ impl App {
             }
             WM_NCRBUTTONUP
                 if wparam.0 == HTCAPTION as usize
-                    && self.tabs.len() == 1
                     && self.quick.is_none()
                     && self.confirm.is_none()
+                    && self.folder_zip.is_none()
                     && self.paste.is_none()
                     && self.keys.is_none() => {}
             WM_LBUTTONDOWN if self.divider(lparam).is_some() => {
@@ -3574,6 +3699,14 @@ impl App {
     }
 
     /// Closes the drop box; `copy` validates the destination folder and starts the copy on the dropped-on pane's tab.
+    /// Resolves the custom remote folder `.zip` preflight dialog and wakes the waiting OLE drop worker.
+    fn resolve_folder_zip(&mut self, choice: Option<bool>) -> Result<()> {
+        if let Some(prompt) = self.folder_zip.take() {
+            let _ = prompt.tx.try_send(choice);
+        }
+        self.draw()
+    }
+
     fn answer(&mut self, copy: bool) -> Result<()> {
         let Some(mut c) = self.confirm.take() else {
             return Ok(());
@@ -3626,6 +3759,9 @@ impl App {
     /// Pastes `text`: into an active overlay field if one has focus, straight to the pane if safe, or opens the
     /// in-window paste box with Paste focused.
     fn start_paste(&mut self, text: String) -> Result<()> {
+        if self.folder_zip.is_some() {
+            return Ok(());
+        }
         if self.paste_into_field(&text)? {
             return Ok(());
         }
@@ -5591,6 +5727,14 @@ impl App {
                     },
                 },
                 confirm: self.confirm.as_ref().map(confirm_view),
+                folder_zip: self.folder_zip.as_ref().map(|z| confirm::FolderZipView {
+                    host: &z.host,
+                    folder: &z.folder,
+                    size: &z.size,
+                    files: z.files,
+                    focused: z.focused,
+                    hovered: z.hovered,
+                }),
                 paste: self.paste.as_ref().map(paste_view),
                 dropping: self.dropping,
                 block: self.menu.and(self.block.as_ref()).and_then(|b| b.bar),
@@ -5838,6 +5982,7 @@ fn paste(hwnd: HWND) -> LRESULT {
             .and_then(|a| {
                 a.as_ref().map(|app| {
                     app.confirm.is_some()
+                        || app.folder_zip.is_some()
                         || app.paste.is_some()
                         || app.pane().search.as_ref().is_some_and(|s| s.focused)
                         || app.palette.is_some()

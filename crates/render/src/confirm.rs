@@ -226,6 +226,201 @@ impl Layout {
     }
 }
 
+/// Buttons on the remote folder drag-out `.zip` preflight dialog (Windows 11 order: primary left, Cancel right).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderZipButton {
+    Zip,
+    Unpacked,
+    Cancel,
+}
+
+impl FolderZipButton {
+    pub const ALL: [Self; 3] = [Self::Zip, Self::Unpacked, Self::Cancel];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Zip => "Download as .zip",
+            Self::Unpacked => "Download unpacked",
+            Self::Cancel => "Cancel",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Zip => Self::Unpacked,
+            Self::Unpacked => Self::Cancel,
+            Self::Cancel => Self::Zip,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Zip => Self::Cancel,
+            Self::Unpacked => Self::Zip,
+            Self::Cancel => Self::Unpacked,
+        }
+    }
+}
+
+/// What the custom remote folder `.zip` preflight dialog shows.
+#[derive(Clone, Copy, Debug)]
+pub struct FolderZipView<'a> {
+    pub host: &'a str,
+    pub folder: &'a str,
+    pub size: &'a str,
+    pub files: usize,
+    pub focused: FolderZipButton,
+    pub hovered: Option<FolderZipButton>,
+}
+
+impl FolderZipView<'_> {
+    pub fn title(&self) -> String {
+        format!("Copy folder from {}?", shown_host(self.host, 36))
+    }
+
+    pub fn folder_display(&self) -> String {
+        shown_host(&kurrilo_vt::plain(self.folder, 128), 48)
+    }
+
+    pub fn stats(&self) -> String {
+        let noun = if self.files == 1 { "file" } else { "files" };
+        format!("{} · {} {noun}", self.size, self.files)
+    }
+}
+
+/// Geometry of the custom remote folder `.zip` dialog in pixels at one DPI and window size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FolderZipLayout {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub pad: f32,
+    pub dip: f32,
+    pub title_h: f32,
+    pub folder_h: f32,
+    pub stats_h: f32,
+    pub note_h: f32,
+    pub gap: f32,
+    pub btn_h: f32,
+}
+
+impl FolderZipLayout {
+    pub fn new(dpi: u32, window: (f32, f32), titlebar: f32) -> Self {
+        let dip = dpi as f32 / 96.0;
+        let pad = (20.0 * dip).round();
+        let gap = (12.0 * dip).round();
+        let title_h = (26.0 * dip).round();
+        let folder_h = (22.0 * dip).round();
+        let stats_h = (20.0 * dip).round();
+        let note_h = (22.0 * dip).round();
+        let btn_h = (44.0 * dip).round();
+        let width = (500.0 * dip).min((window.0 - 32.0 * dip).max(320.0 * dip)).round();
+        // pad + title + 12 + folder + 2 + stats + 16 + note + 20 + btn_h + pad
+        let height = (pad
+            + title_h
+            + gap
+            + folder_h
+            + (2.0 * dip).round()
+            + stats_h
+            + (16.0 * dip).round()
+            + note_h
+            + (20.0 * dip).round()
+            + btn_h
+            + pad)
+            .round();
+        let left = ((window.0 - width) / 2.0).max(0.0).round();
+        let avail_top = titlebar;
+        let top = (avail_top + ((window.1 - avail_top - height) / 2.0).max(16.0 * dip)).round();
+        Self {
+            left,
+            top,
+            width,
+            height,
+            pad,
+            dip,
+            title_h,
+            folder_h,
+            stats_h,
+            note_h,
+            gap,
+            btn_h,
+        }
+    }
+
+    pub fn card(&self) -> [f32; 4] {
+        [self.left, self.top, self.left + self.width, self.top + self.height]
+    }
+
+    pub fn title_rect(&self) -> [f32; 4] {
+        let t = self.top + self.pad;
+        [
+            self.left + self.pad,
+            t,
+            self.left + self.width - self.pad,
+            t + self.title_h,
+        ]
+    }
+
+    pub fn folder_rect(&self) -> [f32; 4] {
+        let t = self.title_rect()[3] + self.gap;
+        [
+            self.left + self.pad,
+            t,
+            self.left + self.width - self.pad,
+            t + self.folder_h,
+        ]
+    }
+
+    pub fn stats_rect(&self) -> [f32; 4] {
+        let t = self.folder_rect()[3] + (2.0 * self.dip).round();
+        [
+            self.left + self.pad,
+            t,
+            self.left + self.width - self.pad,
+            t + self.stats_h,
+        ]
+    }
+
+    pub fn note_rect(&self) -> [f32; 4] {
+        let t = self.stats_rect()[3] + (16.0 * self.dip).round();
+        [
+            self.left + self.pad,
+            t,
+            self.left + self.width - self.pad,
+            t + self.note_h,
+        ]
+    }
+
+    pub fn button(&self, which: FolderZipButton) -> [f32; 4] {
+        let inner = self.width - 2.0 * self.pad;
+        let gap = self.gap;
+        let usable = (inner - 2.0 * gap).max(132.0 * self.dip);
+        // Proportions: Zip 37%, Unpacked 40%, Cancel 23% (all >= 88 DIP at 500 DIP card width).
+        let w_zip = (usable * 0.37).round();
+        let w_unpacked = (usable * 0.40).round();
+        let w_cancel = (usable - w_zip - w_unpacked).max((44.0 * self.dip).round());
+        let b = self.top + self.height - self.pad;
+        let t = b - self.btn_h;
+        let x0 = self.left + self.pad;
+        match which {
+            FolderZipButton::Zip => [x0, t, x0 + w_zip, b],
+            FolderZipButton::Unpacked => [x0 + w_zip + gap, t, x0 + w_zip + gap + w_unpacked, b],
+            FolderZipButton::Cancel => {
+                let l = x0 + w_zip + gap + w_unpacked + gap;
+                [l, t, l + w_cancel, b]
+            }
+        }
+    }
+
+    pub fn button_at(&self, x: f32, y: f32) -> Option<FolderZipButton> {
+        FolderZipButton::ALL.into_iter().find(|&b| {
+            let [l, t, r, bot] = self.button(b);
+            (l..r).contains(&x) && (t..bot).contains(&y)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +527,34 @@ mod tests {
         assert!(shown.chars().count() <= 36);
         assert!(shown.ends_with(".attacker.example"), "got {shown}");
         assert_eq!(shown_host("server", 36), "server");
+    }
+
+    #[test]
+    fn folder_zip_layout_buttons_are_44px_ordered_and_hit_test() {
+        let layout = FolderZipLayout::new(96, (1000.0, 700.0), 32.0);
+        let zip = layout.button(FolderZipButton::Zip);
+        let unp = layout.button(FolderZipButton::Unpacked);
+        let can = layout.button(FolderZipButton::Cancel);
+        let card = layout.card();
+
+        for (name, r) in [("zip", zip), ("unpacked", unp), ("cancel", can)] {
+            assert!(r[3] - r[1] >= 44.0, "{name} height < 44px: {}", r[3] - r[1]);
+            assert!(r[2] - r[0] >= 44.0, "{name} width < 44px: {}", r[2] - r[0]);
+            assert!(r[0] >= card[0] && r[2] <= card[2], "{name} outside card horizontally");
+            assert!(r[1] >= card[1] && r[3] <= card[3], "{name} outside card vertically");
+        }
+        // Native Windows 11 order: primary left, secondary middle, Cancel right, non-overlapping.
+        assert!(zip[2] < unp[0], "Zip must be left of Unpacked");
+        assert!(unp[2] < can[0], "Unpacked must be left of Cancel");
+        assert_eq!(layout.button_at(zip[0] + 5.0, zip[1] + 5.0), Some(FolderZipButton::Zip));
+        assert_eq!(
+            layout.button_at(unp[0] + 5.0, unp[1] + 5.0),
+            Some(FolderZipButton::Unpacked)
+        );
+        assert_eq!(
+            layout.button_at(can[0] + 5.0, can[1] + 5.0),
+            Some(FolderZipButton::Cancel)
+        );
+        assert_eq!(layout.button_at(card[0] + 2.0, card[1] + 2.0), None);
     }
 }

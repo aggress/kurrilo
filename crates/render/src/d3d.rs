@@ -178,6 +178,8 @@ pub struct Scene<'a> {
     pub activity: Line<'a>,
     /// The box a drop on another computer's pane opens.
     pub confirm: Option<confirm::View<'a>>,
+    /// The custom dark dialog for remote folder drag-out `.zip` preflight (K-107).
+    pub folder_zip: Option<confirm::FolderZipView<'a>>,
     /// The box a multi-line paste opens.
     pub paste: Option<paste::View<'a>>,
     /// The pane files are being dragged over, edged in blue.
@@ -2486,6 +2488,11 @@ impl Renderer {
         names
     }
 
+    /// The custom remote folder `.zip` preflight dialog's place at this DPI and window size.
+    pub fn folder_zip_layout(&self) -> confirm::FolderZipLayout {
+        confirm::FolderZipLayout::new(self.dpi, (self.size.0 as f32, self.size.1 as f32), self.titlebar.height)
+    }
+
     /// The palette's place at this DPI and size.
     pub fn palette_layout(&self) -> Layout {
         Layout::new(self.dpi, self.size.0 as f32, self.titlebar.height)
@@ -2701,6 +2708,10 @@ impl Renderer {
                 }
                 if let Some(alpha) = scene.copied {
                     self.draw_copied(scene, alpha);
+                }
+                if let Some(view) = &scene.folder_zip {
+                    self.draw_folder_zip(view);
+                    return Ok(());
                 }
                 if let Some(view) = &scene.confirm {
                     return self.draw_confirm(view);
@@ -3324,6 +3335,78 @@ impl Renderer {
             self.d2d.DrawRectangle(&edge, &self.brush, dips, None);
         }
         Ok(())
+    }
+
+    /// Draws the custom dark-theme remote folder `.zip` preflight modal (K-107).
+    unsafe fn draw_folder_zip(&self, view: &confirm::FolderZipView) {
+        let layout = self.folder_zip_layout();
+        let d = layout.dip;
+        let f = &self.chrome_formats;
+        // Dimmed backdrop scrim over the terminal viewport below the titlebar.
+        let scrim = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.55,
+        };
+        // SAFETY: between BeginDraw and EndDraw on the back buffer, with live formats and brush.
+        unsafe {
+            self.fill(
+                [0.0, self.titlebar.height, self.size.0 as f32, self.size.1 as f32],
+                scrim,
+            );
+            let card = layout.card();
+            self.fill_round(card, 6.0 * d, color([0x1E, 0x22, 0x2A]));
+            self.outline(card, 6.0 * d, d, color([0x6E, 0x76, 0x81]));
+
+            self.text(&view.title(), &f[11], layout.title_rect(), color([0xFF, 0xFF, 0xFF]));
+            self.text(
+                &view.folder_display(),
+                &f[14],
+                layout.folder_rect(),
+                color([0xFF, 0xFF, 0xFF]),
+            );
+            self.text(&view.stats(), &f[8], layout.stats_rect(), color([0xC8, 0xD0, 0xDC]));
+            self.text(
+                "Zipping is faster for folders with many files.",
+                &f[8],
+                layout.note_rect(),
+                color([0xA3, 0xAC, 0xB9]),
+            );
+
+            for btn in confirm::FolderZipButton::ALL {
+                let r = layout.button(btn);
+                let hovered = view.hovered == Some(btn);
+                let primary = btn == confirm::FolderZipButton::Zip;
+                if primary {
+                    let bg = if hovered {
+                        [0x78, 0xBD, 0xF5]
+                    } else {
+                        [0x61, 0xAF, 0xEF]
+                    };
+                    self.fill_round(r, 6.0 * d, color(bg));
+                } else {
+                    let bg = if hovered {
+                        [0x34, 0x3B, 0x4A]
+                    } else {
+                        [0x2A, 0x30, 0x3C]
+                    };
+                    self.fill_round(r, 6.0 * d, color(bg));
+                    self.outline(r, 6.0 * d, d, color([0x8B, 0x94, 0x9E]));
+                }
+                if view.focused == btn {
+                    let off = (3.0 * d).round();
+                    let ring = [r[0] - off, r[1] - off, r[2] + off, r[3] + off];
+                    self.outline(ring, 8.0 * d, 2.0 * d, color([0xFF, 0xFF, 0xFF]));
+                }
+                let fg = if primary {
+                    [0x1B, 0x1E, 0x23]
+                } else {
+                    [0xFF, 0xFF, 0xFF]
+                };
+                self.text(btn.label(), &f[0], r, color(fg));
+            }
+        }
     }
 
     /// The paste warning box (board PasteWarn): title, warning note, preview of the first lines clipped

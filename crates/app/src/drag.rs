@@ -37,6 +37,7 @@ use windows::Win32::System::Ole::{
     CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, IDropSource, IDropSource_Impl,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CLSID_DragDropHelper, DROPFILES, FD_ATTRIBUTES,
@@ -45,8 +46,8 @@ use windows::Win32::UI::Shell::{
     SHCreateStdEnumFmtEtc, SHDRAGIMAGE, SHDoDragDrop,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDCANCEL, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNOCANCEL, MessageBoxW, NONCLIENTMETRICSW, PostMessageW,
-    SPI_GETNONCLIENTMETRICS, WM_APP,
+    DispatchMessageW, GetMessageW, GetWindowThreadProcessId, MSG, NONCLIENTMETRICSW, PostMessageW, PostQuitMessage,
+    SPI_GETNONCLIENTMETRICS, TranslateMessage, WM_APP,
 };
 use windows::core::{AgileReference, BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, implement, w};
 
@@ -54,10 +55,21 @@ use windows::core::{AgileReference, BOOL, HRESULT, HSTRING, Interface, PCWSTR, P
 pub(crate) const WM_GOT: u32 = WM_APP + 10;
 /// Live drag-out progress updated in `PROGRESS` (`None` when idle).
 pub(crate) const WM_DRAG_PROGRESS: u32 = WM_APP + 12;
+/// Remote folder drag-out `.zip` preflight prompt posted to kurrilo's UI thread (`K-107`).
+pub(crate) const WM_ASK_FOLDER_ZIP: u32 = WM_APP + 13;
+
+pub(crate) struct FolderZipRequest {
+    pub host: String,
+    pub folder: String,
+    pub size: String,
+    pub files: usize,
+    pub tx: std::sync::mpsc::SyncSender<Option<bool>>,
+}
 
 pub(crate) static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub(crate) static COPIED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 pub(crate) static PROGRESS: Mutex<Option<Option<u8>>> = Mutex::new(None);
+pub(crate) static FOLDER_ZIP_REQ: Mutex<Option<FolderZipRequest>> = Mutex::new(None);
 
 /// urlmon.h's URLZONE_INTERNET (Mark-of-the-Web ZoneId=3, DECISIONS N).
 const URLZONE_INTERNET: u32 = 3;
@@ -245,6 +257,61 @@ fn post_progress(hwnd: isize, pct: Option<Option<u8>>) {
     let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_DRAG_PROGRESS, WPARAM(0), LPARAM(0)) };
 }
 
+/// Shows kurrilo's custom dark-theme folder-zip dialog on the UI thread and waits for the user's choice.
+/// Returns `Some(true)` for `.zip`, `Some(false)` for unpacked, or `None` on Cancel / window close.
+fn ask_folder_zip(hwnd: isize, host: &str, folder: &str, size: String, files: usize) -> Option<bool> {
+    if crate::win::is_closing() {
+        return None;
+    }
+    let target = HWND(hwnd as _);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    *FOLDER_ZIP_REQ.lock().unwrap_or_else(PoisonError::into_inner) = Some(FolderZipRequest {
+        host: host.to_string(),
+        folder: folder.to_string(),
+        size,
+        files,
+        tx,
+    });
+    // SAFETY: posting to a window that may already be gone returns Err, in which case we clear the request.
+    if unsafe { PostMessageW(Some(target), WM_ASK_FOLDER_ZIP, WPARAM(0), LPARAM(0)) }.is_err() {
+        *FOLDER_ZIP_REQ.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        return None;
+    }
+    // COM STA dispatches IDataObject::GetData on kurrilo's UI thread; pump a nested message loop when
+    // running on the window's thread so WM_ASK_FOLDER_ZIP and user input don't deadlock.
+    // SAFETY: standard Win32 thread/message-loop APIs on the current thread.
+    let on_ui_thread = unsafe { GetWindowThreadProcessId(target, None) == GetCurrentThreadId() };
+    if on_ui_thread {
+        let mut msg = MSG::default();
+        loop {
+            match rx.try_recv() {
+                Ok(choice) => return choice,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            if crate::win::is_closing() {
+                *FOLDER_ZIP_REQ.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                return None;
+            }
+            // SAFETY: standard Win32 message loop for the current STA thread.
+            let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            if got.0 <= 0 {
+                if got.0 == 0 {
+                    // Re-post WM_QUIT so the outer run loop exits cleanly.
+                    unsafe { PostQuitMessage(msg.wParam.0 as i32) };
+                }
+                *FOLDER_ZIP_REQ.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                return None;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    rx.recv().ok().flatten()
+}
+
 /// Checks that `%TEMP%`'s drive has at least `needed + 64 MiB` free bytes before fetching.
 fn check_temp_space(dir: &Path, needed: u64) -> Result<(), String> {
     let parent = dir.parent().unwrap_or(dir);
@@ -347,7 +414,13 @@ impl RemoteData {
         let nonce = crate::win::secret().ok_or("kurrilo couldn't start the copy")?[..16].to_string();
         let cmd = rdrag::preflight_command(&path, &nonce);
         let out = crate::herdr::ssh_query(&self.host, &cmd, PREFLIGHT_LIMIT)?;
-        let preflight = rdrag::parse_preflight(&out, &nonce, root_name, self.max_bytes)?;
+        let preflight = rdrag::parse_preflight(&out, &nonce, root_name, self.max_bytes).map_err(|e| {
+            if e == "That remote file or folder doesn't exist" {
+                format!("Not found: {path} — if in sudo, exit sudo or drag full path")
+            } else {
+                e
+            }
+        })?;
 
         std::fs::create_dir(&self.dir.0).map_err(failed)?;
         let stop = Arc::new((AtomicBool::new(false), Mutex::new(None)));
@@ -425,26 +498,10 @@ impl RemoteData {
                     }
                     DragFolderZip::Never => false,
                     DragFolderZip::Ask if suggest_zip && can_zip => {
-                        let msg = format!(
-                            "“{root_name}” is {} ({file_count} files).\n\n\
-                             Yes: Download as {root_name}.zip\n\
-                             No: Copy unpacked folder\n\
-                             Cancel: Abort copy",
-                            copy::size(total_bytes)
-                        );
-                        // SAFETY: modal question dialog with valid UTF-16 strings; None owner avoids cross-thread UI deadlock.
-                        let ans = unsafe {
-                            MessageBoxW(
-                                None,
-                                &HSTRING::from(msg),
-                                w!("kurrilo — Copy remote folder"),
-                                MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND,
-                            )
-                        };
-                        if ans == IDCANCEL {
-                            return Err(String::new());
+                        match ask_folder_zip(self.hwnd, &self.host, root_name, copy::size(total_bytes), file_count) {
+                            Some(zip) => zip,
+                            None => return Err(String::new()),
                         }
-                        ans == IDYES
                     }
                     DragFolderZip::Ask => false,
                 };

@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Custom dark-theme in-app confirmation dialog for remote folder drag-out `.zip` preflight (`Download as .zip` / `Download unpacked` / `Cancel`), replacing Windows' native `MessageBoxW` (`K-107`).
+- Right-clicking the empty titlebar area beside multiple tabs now opens the profiles & settings menu (matching single-tab mode).
+
 ### Fixed
+- Remote drag-out `"Not found"` errors now show the resolved remote path and hint about `sudo` / `root` shells (`Not found: <path> — if in sudo, exit sudo or drag full path`).
 - Settings sidebar footer hover pill around the crane logo and version number now uses symmetric 8 DIP horizontal padding and measures the version with its drawn text format.
 
 ## [0.22.0] - 2026-12-19
