@@ -1,83 +1,105 @@
-# kurrilo
+<p align="center">
+  <img src="docs/media/kurrilo-logo.svg" width="84" height="84" alt="kurrilo crane logo">
+</p>
 
-[![CI](https://github.com/aggress/kurrilo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aggress/kurrilo/actions/workflows/ci.yml)
-[![Licence](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
-[![Release](https://img.shields.io/github/v/release/aggress/kurrilo)](https://github.com/aggress/kurrilo/releases/latest)
-[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-Install-0078D4)](https://apps.microsoft.com/detail/9MV5KFH23RDZ)
+<h1 align="center">kurrilo</h1>
 
-A fast, native Windows terminal emulator in Rust powered by `libghostty-vt`, bundled Microsoft ConPTY, and Direct3D 11.
+<h3 align="center">A native Windows 11 terminal built for agentic development — powered by Ghostty's VT engine.</h3>
 
-![kurrilo demo](docs/media/hero.gif)
+<p align="center">
+  <a href="https://apps.microsoft.com/detail/9MV5KFH23RDZ"><img src="https://img.shields.io/badge/Microsoft%20Store-Install-0078D4" alt="Install from Microsoft Store"></a>
+  <a href="https://github.com/aggress/kurrilo/releases/latest"><img src="https://img.shields.io/github/v/release/aggress/kurrilo" alt="Latest release"></a>
+  <a href="https://github.com/aggress/kurrilo/actions/workflows/ci.yml"><img src="https://github.com/aggress/kurrilo/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue" alt="MIT or Apache-2.0 licence"></a>
+</p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/main-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/main-light.png">
-  <img alt="kurrilo main window with tabs, split panes, and inline graphics" src="docs/media/main-dark.png">
-</picture>
+<p align="center">
+  <strong>
+    <a href="#install">Install</a> &nbsp;·&nbsp;
+    <a href="#built-for-agentic-development">Agentic Workflow</a> &nbsp;·&nbsp;
+    <a href="#works-with-herdr-and-tmux">Remote Drag &amp; Drop</a> &nbsp;·&nbsp;
+    <a href="#configuration--profiles">Configuration</a> &nbsp;·&nbsp;
+    <a href="docs-site/src/file-dragging.md">Remote Setup</a> &nbsp;·&nbsp;
+    <a href="ARCHITECTURE.md">Architecture</a> &nbsp;·&nbsp;
+    <a href="docs/security-model.md">Security</a>
+  </strong>
+</p>
 
-## Highlights
+**kurrilo** is a fast, native Windows 11 terminal emulator written in Rust on [`libghostty-vt`](https://github.com/ghostty-org/ghostty), bundled Microsoft ConPTY, and Direct3D 11. It brings Ghostty-grade rendering and `key = value` configuration to Windows — and adds the workflow tools you need when supervising AI coding agents across local shells and remote Linux hosts.
 
-- **Ghostty VT engine (`libghostty-vt`):** Full modern terminal emulation including Kitty graphics, Kitty keyboard protocol, synchronized output, OSC 7/8/9/52/133, and Ghostty-compatible `key = value` configuration & themes.
-- **Native Windows GPU rendering:** Direct3D 11 instanced renderer + DirectWrite glyph atlas with per-monitor DPI scaling and automatic WARP software fallback.
-- **Zero-install portable binary:** Statically linked CRT, bundled `conpty.dll` + `OpenConsole.exe`, and bundled JetBrains Mono + Nerd Fonts Symbols (no VC++ redistributable required).
-- **Power features built in:**
-  - Drag-and-drop tabs, splits, command palette (`Ctrl+Shift+P`), quick-terminal visor, and a native Settings window (`Ctrl+,`).
-  - Regex & literal scrollback search (`Ctrl+Shift+F`) with `Alt+Enter` full logical-line copy across screen wraps.
-  - Safe local and remote SSH/SFTP drag-in & drag-out (including optional `tmux` and `herdr` pane awareness) with confirmation dialogs.
-  - Optional local-only control pipe (`kurrilo-ctl`) and OSC 7501 status activity line.
+<p align="center">
+  <img src="docs/media/hero.gif" alt="kurrilo demo showing tabs, split panes, inline Kitty graphics, and live activity line">
+  <br>
+  <sub>Native Direct3D 11 rendering, tabs and splits, inline Kitty graphics, command palette, and live activity bar.</sub>
+</p>
 
-![Tab strip and activity line across multiple sessions](docs/media/sessions-bar-dark.png)
+## Built for agentic development
+
+When you run multiple AI coding agents (Claude Code, Codex, Gemini CLI, and friends) across local PowerShell/WSL tabs and remote Linux servers, a plain terminal leaves you tab-hunting and manually running `scp`. kurrilo is built around that workflow:
+
+- **See which agent needs you at a glance:** The activity line and tab strip track **OSC 7501** (`Working`, `Needs you`, `Done`, `Error`) and **OSC 9;4** progress across every tab and split — so parallel agents never silently stall waiting for approval.
+- **Paste screenshots straight into remote agents:** Copy a UI bug screenshot on Windows and press `Ctrl+Shift+V` (or `Ctrl+V`) in a remote SSH, `herdr`, or `tmux` pane — kurrilo uploads the PNG over SFTP into that pane's working directory and pastes the safely quoted path.
+- **Drag files and folders in and out of agent panes:** Drop specs, logs, or configs directly into an agent's split pane; `Shift`+click any file or generated folder name in terminal output and drag it straight to Windows Explorer (with automatic `.zip` preflight for large folders and live transfer progress).
+- **Stay in flow:** Quick-terminal visor, command palette (`Ctrl+Shift+P`), regex scrollback search (`Ctrl+Shift+F`) with `Alt+Enter` full-line copy across wraps, and an optional local-only control pipe (`kurrilo-ctl`).
+
+<p align="center">
+  <img src="docs/media/sessions-bar-dark.png" alt="Tab strip and activity line tracking status across multiple sessions">
+  <br>
+  <sub>Tab strip and bottom activity line surfacing live progress, completions, and sessions waiting for input.</sub>
+</p>
+
+## At a glance
+
+| Area | What kurrilo gives you |
+| --- | --- |
+| **VT engine** | `libghostty-vt` — Kitty graphics, Kitty keyboard protocol, synchronized output, OSC 7/8/9/52/133/7501, and Ghostty-compatible `key = value` config & themes. |
+| **GPU rendering** | Direct3D 11 instanced renderer + DirectWrite glyph atlas, per-monitor DPI scaling, and automatic WARP software fallback. |
+| **Remote SSH / SFTP** | Pane-aware drag-in, drag-out (single files and nested folders, optional `.zip`), and clipboard image paste over Windows' built-in `ssh.exe`/`sftp.exe` for `herdr` and `tmux`. |
+| **Native UI** | Drag-and-drop tabs and splits, visual Settings window (`Ctrl+,`) with live reload, configurable tab/activity fonts & colours, dark and light themes. |
+| **Zero-bloat install** | Microsoft Store (signed, auto-updating) or a zero-install portable zip with statically linked CRT, bundled `conpty.dll` + `OpenConsole.exe`, and bundled JetBrains Mono + Nerd Fonts Symbols. No telemetry, no account required. |
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/main-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/main-light.png">
+    <img alt="kurrilo main window with tabs, split panes, and inline graphics" src="docs/media/main-dark.png">
+  </picture>
+</p>
 
 ## Works with herdr and tmux
 
-kurrilo detects remote [herdr](https://herdr.dev) and `tmux` sessions over SSH so file transfers target the exact pane under your cursor rather than the outer SSH shell:
+kurrilo detects remote [herdr](https://herdr.dev) and `tmux` sessions over SSH so file transfers and screenshot pastes target the **exact pane under your cursor** rather than the outer SSH shell:
 
 - **[herdr](https://herdr.dev) (deepest integration):**
-  - **Pane-aware drag-in and clipboard image paste:** drop local files or paste a clipboard image onto any visible `herdr` pane (including zoomed panes) — kurrilo queries the remote `herdr` layout, confirms the target host and pane folder, uploads via `sftp.exe`, and pastes the safely quoted path into that pane.
-  - **Pane-aware drag-out:** select a filename or folder inside any `herdr` pane and drag it straight to Windows Explorer or another app; kurrilo resolves the pane's working directory (with preflight size and optional `.zip` checks) and streams it over SFTP. Files copied from a remote server arrive tagged with Windows' Mark-of-the-Web (`Zone.Identifier`) with no extra security prompt.
-  - **Zoomed and split panes:** handles active/zoomed workspaces and multi-pane layouts without needing `tmux -CC` control mode.
-  - **Remote `herdr` requirement:** `herdr` **0.9.5** (or a later version that still speaks protocol 22) installed on the remote `PATH` (or `~/.local/bin/herdr`), since kurrilo runs `herdr api snapshot` and `herdr pane read` over your SSH login.
+  - **Pane-aware drag-in & clipboard image paste:** drop local files or paste a screenshot onto any visible `herdr` pane (including zoomed panes) — kurrilo queries the remote `herdr` layout, confirms (and optionally lets you rename) the destination, uploads via `sftp.exe`, and pastes the safely quoted path into that pane.
+  - **Pane-aware drag-out:** `Shift`+click a filename or folder inside any `herdr` pane and drag it straight to Windows Explorer; kurrilo resolves the pane's working directory, prompts to `.zip` large folders, streams over SFTP with live activity-line progress, and tags files with Windows' Mark-of-the-Web (`Zone.Identifier`) with no extra security prompt.
+  - **Zoomed and split panes:** handles active/zoomed workspaces and multi-pane layouts without `tmux -CC` control mode. Requires `herdr` **0.9.5** (or later speaking protocol 22) on the remote `PATH` (or `~/.local/bin/herdr`).
+- **`tmux`:** supports the same pane-aware drag-in, clipboard image paste, and drag-out across splits and zoomed windows. Add `set -g allow-passthrough on` to `~/.tmux.conf`.
+- **Remote host setup:** uses Windows' built-in `ssh.exe`/`sftp.exe`, a POSIX `sh` plus `herdr` or `tmux`, and `shell-integration/kurrilo.bash` in `~/.bashrc`. See the **[File Dragging & Remote Setup guide](docs-site/src/file-dragging.md)** for the snippet and step-by-step usage.
 
-![kurrilo driving a remote herdr session over SSH](docs/media/herdr-dark.png)
+<p align="center">
+  <img src="docs/media/herdr-dark.png" alt="kurrilo driving a remote herdr session over SSH">
+</p>
 
 ### Remote drag-and-drop in action
 
-![Dragging a file from Windows Explorer into a remote herdr pane](docs/media/herdr-drag-in.gif)
+<p align="center">
+  <img src="docs/media/herdr-drag-in.gif" alt="Dragging a file from Windows Explorer into a remote herdr pane">
+  <br>
+  <sub>Drag a local file from Windows Explorer directly into a remote <code>herdr</code> split pane (with optional rename).</sub>
+</p>
 
-![Dragging a file out of a remote herdr pane to Windows Explorer](docs/media/herdr-drag-out-file.gif)
+<p align="center">
+  <img src="docs/media/herdr-drag-out-file.gif" alt="Dragging a file out of a remote herdr pane to Windows Explorer">
+  <br>
+  <sub><code>Shift</code>+click a remote filename and drag it straight to Explorer — arrives tagged with Mark-of-the-Web, no security prompt.</sub>
+</p>
 
-![Dragging a remote folder out as a .zip archive](docs/media/herdr-drag-out-zip.gif)
-
-![Remote folder drag-out preflight showing size and .zip option](docs/media/drag-out-preflight-dark.png)
-
-- **`tmux`:**
-  - Supports pane-aware remote drag-in, clipboard image paste, and drag-out across splits and zoomed windows in the same way.
-  - Add `set -g allow-passthrough on` to `~/.tmux.conf` so kurrilo's OSC 6974 prompt/path updates pass through `tmux`.
-- **Remote host requirements:** Windows' built-in `ssh.exe`/`sftp.exe` on the client, a POSIX `sh` plus `herdr` or `tmux` on the remote host, and `shell-integration/kurrilo.bash` sourced in your remote `~/.bashrc` for OSC 7/133/6974 reporting. See the **[File Dragging & Remote Setup guide](docs-site/src/file-dragging.md)** for the `~/.bashrc` snippet, what `kurrilo.bash` does, and exact drag-in / `Shift`+click drag-out instructions.
-
-## Try It in One Minute
-
-Quick start (or install from the [Microsoft Store](https://apps.microsoft.com/detail/9MV5KFH23RDZ), or follow [Install → 2. Portable Zip](#2-portable-zip-github-releases) first to verify checksums and provenance, then skip straight to the `demo.ps1` lines below from inside `kurrilo\`):
-
-Download `kurrilo-<version>-x64.zip` (where `<version>` has no leading `v`, e.g. `0.20.0`) from [GitHub Releases](https://github.com/aggress/kurrilo/releases), open **Windows PowerShell 5.1 or PowerShell 7** in the folder containing the zip, and run (`Unblock-File`, `Expand-Archive`, and `cd` print nothing on success; the zip unpacks into a `kurrilo\` subfolder — if `kurrilo\` already exists, delete it first or pass `-Force` to `Expand-Archive`):
-
-```powershell
-Unblock-File .\kurrilo-<version>-x64.zip
-Expand-Archive .\kurrilo-<version>-x64.zip -DestinationPath .
-cd .\kurrilo
-.\kurrilo.exe
-
-# Run the bundled scripted demo from inside the kurrilo\ folder
-# (opens its own isolated window with two splits, a second tab, colours, an inline Kitty graphic,
-# and activity-line notices using kurrilo-ctl; prints nothing to the console and returns your prompt
-# immediately; uses a temp config under %TEMP%\kurrilo-demo-<pid>, never touching %APPDATA%\kurrilo;
-# no need to close the first window):
-powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\demo.ps1
-# Optional light-theme preview (opens another isolated window in GitHub Light):
-powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\demo.ps1 -Theme "GitHub Light"
-```
-
-`.\kurrilo.exe` opens the kurrilo terminal window, prints nothing to the console, and returns your prompt immediately.
+<p align="center">
+  <img src="docs/media/herdr-drag-out-zip.gif" alt="Dragging a remote folder out as a .zip archive">
+  <br>
+  <sub>Drag a nested remote folder to Explorer — large folders offer a dark-theme <code>.zip</code> / unpacked prompt with live progress.</sub>
+</p>
 
 ## Install
 
@@ -93,49 +115,65 @@ winget install 9MV5KFH23RDZ
 
 ### 2. Portable Zip (GitHub Releases)
 
-Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, `<version>` without a leading `v`, e.g. `0.20.0`) and `SHA256SUMS` into the same folder from the [Releases](https://github.com/aggress/kurrilo/releases) page, open **Windows PowerShell 5.1 or PowerShell 7** in that folder, and run:
+Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, without a leading `v`, e.g. `0.22.3`) from [GitHub Releases](https://github.com/aggress/kurrilo/releases), open **PowerShell** in that folder, and run:
 
 ```powershell
-# Compare SHA-256 against SHA256SUMS (prints True on match; False on mismatch or a mistyped filename; PowerShell -eq is case-insensitive)
-(Get-FileHash .\kurrilo-<version>-x64.zip -Algorithm SHA256).Hash -eq ((Get-Content .\SHA256SUMS | Select-String 'kurrilo-<version>-x64.zip').Line -split '\s+')[0]
-
-# Verify GitHub build provenance (downloaded release assets only; requires GitHub CLI `gh`, logged in)
-gh attestation verify .\kurrilo-<version>-x64.zip --repo aggress/kurrilo
-
-# Unblock, unpack into kurrilo\ (delete any existing kurrilo\ first or pass -Force), enter it, and launch
-# (each command prints nothing on success; .\kurrilo.exe opens the window and returns your prompt immediately)
 Unblock-File .\kurrilo-<version>-x64.zip
 Expand-Archive .\kurrilo-<version>-x64.zip -DestinationPath .
 cd .\kurrilo
 .\kurrilo.exe
 ```
 
-On Linux / Git Bash (in the folder holding both files):
+> **Note on signing:** Microsoft Store installs are signed by Microsoft. Standalone GitHub Releases zips are currently unsigned (Windows SmartScreen may warn "unknown publisher" — run `Unblock-File` first or choose **More info → Run anyway**).
+
+<details>
+<summary>Verify SHA-256 checksums, GitHub build provenance, or run the 1-minute scripted demo</summary>
+
+Download `SHA256SUMS` alongside `kurrilo-<version>-x64.zip` from [GitHub Releases](https://github.com/aggress/kurrilo/releases):
+
+```powershell
+# Compare SHA-256 against SHA256SUMS (prints True on match)
+(Get-FileHash .\kurrilo-<version>-x64.zip -Algorithm SHA256).Hash -eq ((Get-Content .\SHA256SUMS | Select-String 'kurrilo-<version>-x64.zip').Line -split '\s+')[0]
+
+# Verify GitHub build provenance (requires GitHub CLI `gh`, logged in)
+gh attestation verify .\kurrilo-<version>-x64.zip --repo aggress/kurrilo
+```
+
+On Linux / Git Bash:
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify kurrilo-<version>-x64.zip --repo aggress/kurrilo
 ```
 
-> **Note on signing:** Early public `0.x` releases are unsigned (Windows SmartScreen may warn "unknown publisher" — run `Unblock-File` first or choose **More info → Run anyway**) until SignPath Foundation code signing is enabled; see the [Code signing policy](#code-signing-policy) below.
+Run the bundled scripted demo from inside the unpacked `kurrilo\` folder (opens an isolated window using a temp config under `%TEMP%\kurrilo-demo-<pid>`, never touching `%LOCALAPPDATA%\kurrilo`):
 
-### 3. winget
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\demo.ps1
+# Optional light-theme preview:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\demo.ps1 -Theme "GitHub Light"
+```
+
+</details>
+
+### 3. winget (GitHub package)
 
 ```powershell
 winget install aggress.kurrilo
 ```
 
-### 4. Build from Source
+<details>
+<summary>4. Build from source (Linux cross-build, ARM64, reproducible builds, native Windows)</summary>
 
-Requires Rust (`rust-toolchain.toml` pins **1.99.1** and `x86_64-pc-windows-msvc`; **1.90+** is the library MSRV), Zig **0.17.1**, a host C compiler, `curl`, `git`, `patch`, `python3`, `tar`, and `sha256sum`. Expect ~5–12 minutes on a 4-CPU machine, ~350–500 MB of downloads, and ~3.3 GB of disk space across Rust, Zig, MSVC CRT/SDK, crates, `libghostty-vt`, ConPTY, fonts, and build artifacts.
+Requires Rust (`rust-toolchain.toml` pins **1.99.1** and `x86_64-pc-windows-msvc`; **1.90+** is the library MSRV), Zig **0.17.1**, a host C compiler, `curl`, `git`, `patch`, `python3`, `tar`, and `sha256sum`. Expect ~5–12 minutes on a 4-CPU machine, ~350–500 MB of downloads, and ~3.3 GB of disk space.
 
-**Linux cross-build for Windows x64** (run steps 1–3 outside the repo, e.g. in `$HOME`; repeat `source "$HOME/.cargo/env"` and the `PATH` export in any new shell; `scripts/package` requires a clean git working tree and refuses uncommitted or untracked files):
+**Linux cross-build for Windows x64** (run steps 1–3 outside the repo, e.g. in `$HOME`; `scripts/package` requires a clean git working tree):
 
 ```bash
 # 1. Host C toolchain (Ubuntu/Debian)
 sudo apt-get update && sudo apt-get install -y build-essential curl git patch python3
 
-# 2. Rust (via https://rustup.rs — rust-toolchain.toml automatically installs 1.99.1 + x86_64-pc-windows-msvc)
+# 2. Rust (via https://rustup.rs — rust-toolchain.toml installs 1.99.1 + x86_64-pc-windows-msvc)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
 source "$HOME/.cargo/env"
 
@@ -157,13 +195,13 @@ scripts/xbuild fetch
 scripts/package
 ```
 
-`scripts/package` builds the release binaries and writes `target/package/kurrilo-<version>-x64.zip` (printing its SHA-256). To write and verify a local `SHA256SUMS` file:
+`scripts/package` writes `target/package/kurrilo-<version>-x64.zip` (printing its SHA-256). To write and verify a local `SHA256SUMS` file:
 
 ```bash
 (cd target/package && sha256sum kurrilo-*.zip > SHA256SUMS && sha256sum -c SHA256SUMS)
 ```
 
-(The hash matches what `scripts/package` printed; a self-built `target/package` zip and `SHA256SUMS` install on Windows using the same [Portable Zip](#2-portable-zip-github-releases) steps above, skipping `gh attestation verify`, which applies only to downloaded GitHub Releases assets.) For ARM64, add the target and set `ARCH=arm64`:
+For ARM64, add the target and set `ARCH=arm64`:
 
 ```bash
 rustup target add aarch64-pc-windows-msvc
@@ -174,8 +212,11 @@ To reproduce an official release build with embedded `cargo-auditable` dependenc
 
 On native Windows with MSVC Build Tools, unpack `libghostty-vt` via `scripts/xbuild fetch` (Git Bash/WSL) or point `GHOSTTY_SOURCE_DIR` / `GHOSTTY_ZIG_SYSTEM_DIR` at the `libghostty-vt` 1.0.0 release tarballs and run `cargo build --release --locked`.
 
+</details>
+
 ### Uninstall
 
+- **Microsoft Store:** uninstall from **Settings → Apps → Installed apps** (or `winget uninstall 9MV5KFH23RDZ`).
 - **Portable Zip:** delete the extracted `kurrilo` folder.
 - **winget:** run `winget uninstall aggress.kurrilo`.
 - To also remove saved configuration and profiles, delete `%LOCALAPPDATA%\kurrilo`.
@@ -197,11 +238,13 @@ theme = Default (One Dark)
 
 *Kurrilo* (*kurrilo arrunta*) is the Basque name for the **common crane** (*Grus grus*), a large migratory wading bird that breeds across northern and central Europe and migrates in V-formation flocks through the Basque Country to winter in Iberia and North Africa.
 
-## Code signing policy
+## Why It Was Built (the human written section)
 
-Releases are currently unsigned; we will apply for free signing from [SignPath Foundation](https://signpath.org/) once the project has the track record it asks for.
+Normally I'm a Mac user, but my home desktop still runs Windows 11 and the Windows Terminal I've always found lacking. On the Mac, Ghostty is where it's at, but there's no native Windows build. Mitchell Hashimoto, the legend that he is, made libghostty-vt and I decided to build my own Windows terminal emulator around it. Kurrilo is very opinionated to my needs and tastes and could be missing a lot of things you may want. I genuinely use it as a daily driver and it's been fun to be the product designer, whilst Opus 5.5 and Gemini 4 Neon have done all the hard work.
 
-- **Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. kurrilo collects and transmits no telemetry, crash reports, or usage data.
+## How It Was Built
+
+This codebase is written mostly by AI agents, directed, tested, and reviewed by Richard. Every release passes automated formatting, Clippy, unit/replay tests, `cargo-deny`, and Windows 11 VM checks; security boundaries are documented in [docs/security-model.md](docs/security-model.md).
 
 ## Status & Non-Goals
 
@@ -211,16 +254,14 @@ Releases are currently unsigned; we will apply for free signing from [SignPath F
   - No built-in SSH client, multiplexer daemon, or `tmux -CC` control mode (delegates to Windows' `ssh.exe`/`sftp.exe` and works alongside `tmux`/`herdr`/`zellij`).
   - No telemetry, auto-updater daemon, or plugin runtime.
 
-## Why It Was Built (the human written section)
+## Code signing & privacy
 
-Normally I'm a Mac user, but my home desktop still runs Windows 11 and the Windows Terminal I've always found lacking. On the Mac, Ghostty is where it's at, but there's no native Windows build. Mitchell Hashimoto, the legend that he is, made libghostty-vt and I decided to build my own Windows terminal emulator around it. Kurrilo is very opinionated to my needs and tastes and could be missing a lot of things you may want. I genuinely use it as a daily driver and it's been fun to be the product designer, whilst Opus 5.5 and Gemini 4 Neon have done all the hard work.
-
-## How It Was Built
-
-This codebase is written mostly by AI agents, directed, tested, and reviewed by Richard. Every release passes automated formatting, Clippy, unit/replay tests, `cargo-deny`, and Windows VM checks; security boundaries are documented in [docs/security-model.md](docs/security-model.md).
+- **Signing:** Microsoft Store packages are signed by Microsoft. Standalone GitHub Releases zips are currently unsigned; we will apply for free signing from [SignPath Foundation](https://signpath.org/) once the project has the track record it asks for.
+- **Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. kurrilo collects and transmits no telemetry, crash reports, or usage data.
 
 ## Documentation
 
+- [File Dragging & Remote Setup](docs-site/src/file-dragging.md)
 - [Architecture](ARCHITECTURE.md)
 - [Security Model](docs/security-model.md)
 - [Contributing](CONTRIBUTING.md)
