@@ -4,7 +4,7 @@
 
 <h1 align="center">kurrilo</h1>
 
-<h3 align="center">A native Windows 11 terminal built for agentic development — powered by Ghostty's VT engine.</h3>
+<h3 align="center">A fast, native Windows 11 terminal built for agentic development — powered by Ghostty's VT engine.</h3>
 
 <p align="center">
   <a href="https://apps.microsoft.com/detail/9MV5KFH23RDZ"><img src="https://img.shields.io/badge/Microsoft%20Store-Install-0078D4" alt="Install from Microsoft Store"></a>
