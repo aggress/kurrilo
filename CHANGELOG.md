@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-22
+
+### Added
+- Configurable window transparency (`background-opacity`, `background-opacity-cells`) and Windows 11 DWM backdrop blur (`background-blur`: `none`, `acrylic`, `mica`, `mica-alt`) with instant live reload via DirectComposition. Text stays 100% opaque.
+- Custom background image support (`background-image`, `background-image-opacity`, `background-image-fit`: `contain`/`cover`/`stretch`/`none`, `background-image-position`: `top-left`..`bottom-right`) decoded once via Windows WIC into an immutable D3D11 texture with zero idle CPU or extra working-set RAM.
+- New **Transparency & background image** group under **Settings → Appearance** (directly beneath **Colours** / **Theme**), configurable globally and per profile.
+- Themes can now carry `background-opacity`, `background-opacity-cells`, and `background-blur` while user `config` and profile settings still override them.
+- Three new translucent built-in themes: **Obsidian Aperture** (smoked midnight glass with cyan/ice accents), **Estuary Glass** (coastal teal-charcoal Acrylic glass with terracotta cursor), and **Warm Vellum** (frosted light paper-glass with Windows 11 Mica).
+
+### Fixed
+- Single-tab titlebar text and window caption buttons now automatically switch to dark ink on light themes for high contrast.
+
 ## [0.22.3] - 2026-12-20
 
 ### Added

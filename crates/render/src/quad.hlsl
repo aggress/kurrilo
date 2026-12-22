@@ -19,6 +19,7 @@ struct V {
     float2 uv : TEXCOORD0;
     nointerpolation float4 color : COLOR;
     nointerpolation float solid : SOLID;
+    nointerpolation float2 alpha : ALPHA;
 };
 
 V vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
@@ -26,14 +27,21 @@ V vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     float2 corner = float2(vertex & 1, vertex >> 1);
     V o;
     o.pos = float4((q.rect.xy + corner * q.rect.zw) / size * float2(2, -2) + float2(-1, 1), 0, 1);
-    o.uv = q.solid > 1.5 ? lerp(q.color.xy, q.color.zw, corner) : q.uv + corner * q.rect.zw;
+    bool is_image = q.solid > 1.5 && q.solid < 3.5;
+    o.uv = is_image ? lerp(q.color.xy, q.color.zw, corner) : q.uv + corner * q.rect.zw;
     o.color = q.color;
     o.solid = q.solid;
+    o.alpha = q.uv;
     return o;
 }
 
 float4 ps(V i) : SV_Target {
-    if (i.solid > 1.5) {
+    if (i.solid > 2.5 && i.solid < 3.5) {
+        float4 c = image.Sample(linear_clamp, i.uv);
+        float a = c.a * i.alpha.x;
+        return float4(c.rgb * a * i.alpha.y, a);
+    }
+    if (i.solid > 1.5 && i.solid < 2.5) {
         float4 c = image.Sample(linear_clamp, i.uv);
         return float4(c.rgb * c.a, c.a);
     }

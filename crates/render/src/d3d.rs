@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::mem::{ManuallyDrop, size_of};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kurrilo_config::settings::{Control, Nav, Page};
@@ -70,8 +71,9 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain2,
 };
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICIcoDecoder, CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICIcoDecoder, CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppRGBA,
+    IWICBitmapDecoder, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::{HSTRING, Interface, PCWSTR, Result, s, w};
@@ -195,6 +197,9 @@ impl Scene<'_> {
 /// A frame's row, its quads, and how many of them, first, are backgrounds.
 type Row = (Arc<[Cell]>, Vec<Quad>, usize);
 
+/// A decoded custom background image texture and its pixel dimensions.
+type BgTexture = (ID3D11ShaderResourceView, (u32, u32));
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Quad {
@@ -251,6 +256,8 @@ pub struct Renderer {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     blend: ID3D11BlendState,
+    /// Blends RGB with source-over while keeping destination alpha intact (for background images and translucent cells).
+    preserve_alpha: ID3D11BlendState,
     viewport: ID3D11Buffer,
     quads: Option<(ID3D11Buffer, ID3D11ShaderResourceView, usize)>,
     atlas_view: ID3D11ShaderResourceView,
@@ -259,9 +266,10 @@ pub struct Renderer {
     atlas_bitmap: ID2D1Bitmap1,
     back_bitmap: Option<ID2D1Bitmap1>,
     titlebar: Titlebar,
-    /// The quick terminal's window has no titlebar, and its default background lets the desktop's blur through
-    ///: its swap chain is shown by DirectComposition, which these keep.
+    /// The quick terminal's window has no titlebar and defaults to 86% acrylic opacity.
     quick: bool,
+    /// Uses DirectComposition with premultiplied alpha so background opacity and Windows 11 blur work live.
+    composition: bool,
     _composition: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
     /// The title, the button icons, the palette's field, rows and shortcuts, the search bar's text and count, then
     /// the activity line's notice title and text; then the settings window's headings, key lines and group titles,
@@ -294,6 +302,8 @@ pub struct Renderer {
     /// Each image's texture, by its pixels' address, kept while it is drawn; the pixels are held so the address
     /// isn't reused. Then this frame's, by the index image quads carry.
     textures: HashMap<usize, (Arc<[u8]>, ID3D11ShaderResourceView, bool)>,
+    /// Cached custom background images decoded via WIC, keyed by path (`None` if unreadable/invalid).
+    bg_images: HashMap<PathBuf, Option<BgTexture>>,
     drawn: Vec<ID3D11ShaderResourceView>,
     /// Image bytes made into textures this frame, and whether some had to wait for the next.
     made: (usize, bool),
@@ -311,6 +321,7 @@ impl Renderer {
         height: u32,
         config: &Config,
         quick: bool,
+        composition: bool,
     ) -> Result<(Self, Vec<String>)> {
         // SAFETY: Direct3D, DXGI, Direct2D and DirectWrite calls with valid, initialised arguments throughout.
         unsafe {
@@ -357,9 +368,13 @@ impl Renderer {
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 BufferCount: 2,
                 // A composition swap chain must stretch.
-                Scaling: if quick { DXGI_SCALING_STRETCH } else { DXGI_SCALING_NONE },
+                Scaling: if composition {
+                    DXGI_SCALING_STRETCH
+                } else {
+                    DXGI_SCALING_NONE
+                },
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                AlphaMode: if quick {
+                AlphaMode: if composition {
                     DXGI_ALPHA_MODE_PREMULTIPLIED
                 } else {
                     DXGI_ALPHA_MODE_IGNORE
@@ -367,17 +382,14 @@ impl Renderer {
                 Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
                 ..Default::default()
             };
-            let (swap_chain, composition): (IDXGISwapChain2, _) = if quick {
+            let (swap_chain, comp_tree): (IDXGISwapChain2, _) = if composition {
                 let chain = factory.CreateSwapChainForComposition(&device, &desc, None)?;
-                let composition: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
-                let (target, visual) = (
-                    composition.CreateTargetForHwnd(hwnd, true)?,
-                    composition.CreateVisual()?,
-                );
+                let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+                let (target, visual) = (comp.CreateTargetForHwnd(hwnd, true)?, comp.CreateVisual()?);
                 visual.SetContent(&chain)?;
                 target.SetRoot(&visual)?;
-                composition.Commit()?;
-                (chain.cast()?, Some((composition, target, visual)))
+                comp.Commit()?;
+                (chain.cast()?, Some((comp, target, visual)))
             } else {
                 (
                     factory
@@ -414,6 +426,10 @@ impl Renderer {
             };
             let mut blend = None;
             device.CreateBlendState(&blend_desc, Some(&mut blend))?;
+            blend_desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+            blend_desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+            let mut preserve_alpha = None;
+            device.CreateBlendState(&blend_desc, Some(&mut preserve_alpha))?;
 
             let mut viewport = None;
             let viewport_desc = D3D11_BUFFER_DESC {
@@ -499,6 +515,7 @@ impl Renderer {
                 vs: vs.unwrap(),
                 ps: ps.unwrap(),
                 blend: blend.unwrap(),
+                preserve_alpha: preserve_alpha.unwrap(),
                 viewport: viewport.unwrap(),
                 quads: None,
                 atlas_view: atlas_view.unwrap(),
@@ -507,7 +524,8 @@ impl Renderer {
                 back_bitmap: None,
                 titlebar: titlebar(dpi, quick),
                 quick,
-                _composition: composition,
+                composition,
+                _composition: comp_tree,
                 chrome_formats,
                 samples: Default::default(),
                 logo: Default::default(),
@@ -524,6 +542,7 @@ impl Renderer {
                 drawing_glyphs: false,
                 rows: Vec::new(),
                 textures: HashMap::new(),
+                bg_images: HashMap::new(),
                 drawn: Vec::new(),
                 made: (0, false),
                 sampler: sampler.unwrap(),
@@ -626,14 +645,15 @@ impl Renderer {
         (fit(r - l - left - right, m.cell.0), fit(b - t - top - bottom, m.cell.1))
     }
 
-    /// The default background's opacity: the board's 86% in the quick terminal.
-    fn opacity(&self) -> f32 {
-        if self.quick { 0.86 } else { 1.0 }
+    /// The pane's background opacity; the quick terminal defaults to 86% unless overridden.
+    fn opacity(&self, profile: Option<&str>) -> f32 {
+        let opacity = self.config.profile(profile).background_opacity;
+        if self.quick && opacity >= 1.0 { 0.86 } else { opacity }
     }
 
-    /// The back buffer's alpha: only the quick terminal's is see-through.
+    /// The back buffer's alpha: premultiplied on DirectComposition windows so opacity and blur show through.
     fn alpha_mode(&self) -> D2D1_ALPHA_MODE {
-        if self.quick {
+        if self.composition {
             D2D1_ALPHA_MODE_PREMULTIPLIED
         } else {
             D2D1_ALPHA_MODE_IGNORE
@@ -703,6 +723,7 @@ impl Renderer {
         let chrome_font_changed = self.config.tab_bar_font_family != config.tab_bar_font_family
             || self.config.activity_line_font_family != config.activity_line_font_family;
         config.clone_into(&mut self.config);
+        self.bg_images.clear();
         // When needed, it stays as it was; the window fits the panes again after.
         match config.activity_line_show {
             Show::Always => self.activity = true,
@@ -752,8 +773,11 @@ impl Renderer {
         // SAFETY: all resources are live and were created on this device.
         unsafe {
             let c = &self.context;
-            // Each pane draws its own background; in the quick terminal at 86%, which a clear would double.
-            c.ClearRenderTargetView(target, &premultiplied(background, if self.quick { 0.0 } else { 1.0 }));
+            // Each pane draws its own background; clearing to transparent avoids doubling opacity on composition windows.
+            c.ClearRenderTargetView(
+                target,
+                &premultiplied(background, if self.composition { 0.0 } else { 1.0 }),
+            );
             c.OMSetRenderTargets(Some(std::slice::from_ref(&self.target)), None);
             c.OMSetBlendState(&self.blend, None, u32::MAX);
             c.RSSetViewports(Some(&[D3D11_VIEWPORT {
@@ -773,15 +797,26 @@ impl Renderer {
             // Runs of quads, each image on its own with its texture; the shader reads the run's first from the
             // constant buffer, as an instance's ID starts at 0 whatever the draw's start.
             let mut first = 0;
+            let mut preserving = false;
             while first < quads.len() {
-                let image = quads[first].solid == IMAGE;
+                let s = quads[first].solid;
+                let image = s == IMAGE || s == BG_IMAGE;
+                let preserve = s == BG_IMAGE || s == CELL_BG;
                 let count = match image {
                     true => 1,
                     false => quads[first..]
                         .iter()
-                        .position(|q| q.solid == IMAGE)
+                        .position(|q| q.solid == IMAGE || q.solid == BG_IMAGE || (q.solid == CELL_BG) != preserve)
                         .unwrap_or(quads.len() - first),
                 };
+                if preserve != preserving {
+                    c.OMSetBlendState(
+                        if preserve { &self.preserve_alpha } else { &self.blend },
+                        None,
+                        u32::MAX,
+                    );
+                    preserving = preserve;
+                }
                 if image {
                     c.PSSetShaderResources(2, Some(&[Some(self.drawn[quads[first].pad as usize].clone())]));
                 }
@@ -794,6 +829,9 @@ impl Renderer {
                 c.UpdateSubresource(&self.viewport, 0, None, viewport.as_ptr().cast(), 0, 0);
                 c.DrawInstanced(4, count as u32, 0, 0);
                 first += count;
+            }
+            if preserving {
+                c.OMSetBlendState(&self.blend, None, u32::MAX);
             }
             let viewport = [self.size.0 as f32, self.size.1 as f32, 0.0, 0.0];
             c.UpdateSubresource(&self.viewport, 0, None, viewport.as_ptr().cast(), 0, 0);
@@ -836,12 +874,52 @@ impl Renderer {
                 })
             };
             let grid = ([l + left, t + top], self.faces[face].metrics.cell, [l, t, r, b]);
+            let pane_opacity = self.opacity(pane.profile);
+            let (bg_opacity_cells, bg_img_opacity, bg_img_fit, bg_img_pos, has_bg_img) = {
+                let prof = self.config.profile(pane.profile);
+                (
+                    prof.background_opacity_cells,
+                    prof.background_image_opacity,
+                    prof.background_image_fit,
+                    prof.background_image_position,
+                    prof.background_image.is_some(),
+                )
+            };
             out.push(Quad {
-                color: premultiplied(frame.background, self.opacity()),
+                color: premultiplied(frame.background, pane_opacity),
                 ..solid([l, t, r - l, b - t], frame.background)
             });
+            if has_bg_img && bg_img_opacity > 0.0 && pane_opacity > 0.0 {
+                let loaded = self.background_image_for(pane.profile);
+                if let Some((view, img_size)) = loaded
+                    && let Some((rect, uv_rect)) =
+                        crate::bg_image::placement(img_size, [l, t, r, b], bg_img_fit, bg_img_pos)
+                {
+                    out.push(Quad {
+                        rect,
+                        uv: [bg_img_opacity, pane_opacity],
+                        solid: BG_IMAGE,
+                        pad: self.drawn.len() as f32,
+                        color: uv_rect,
+                    });
+                    self.drawn.push(view);
+                }
+            }
             self.image_quads(&frame.images, Layer::BelowBackground, grid, &mut out);
-            out.extend(at(backgrounds));
+            if bg_opacity_cells && pane_opacity < 1.0 {
+                out.extend(at(backgrounds).map(|mut q| {
+                    q.solid = CELL_BG;
+                    q.color = [
+                        q.color[0] * pane_opacity,
+                        q.color[1] * pane_opacity,
+                        q.color[2] * pane_opacity,
+                        1.0,
+                    ];
+                    q
+                }));
+            } else {
+                out.extend(at(backgrounds));
+            }
             self.image_quads(&frame.images, Layer::BelowText, grid, &mut out);
             out.extend(at(text));
             self.image_quads(&frame.images, Layer::AboveText, grid, &mut out);
@@ -894,7 +972,7 @@ impl Renderer {
             let v = |y: f64| ((sy + (y - y0) / dh * sh) / h) as f32;
             out.push(Quad {
                 rect: [cx0 as f32, cy0 as f32, (cx1 - cx0) as f32, (cy1 - cy0) as f32],
-                uv: [0.0; 2],
+                uv: [1.0, 0.0],
                 solid: IMAGE,
                 pad: self.drawn.len() as f32,
                 color: [u(cx0), v(cy0), u(cx1), v(cy1)],
@@ -957,6 +1035,86 @@ impl Renderer {
         Some(view)
     }
 
+    /// Loads and caches the custom background image for `profile` via WIC, capped at 8192×8192 and 64 MiB decoded.
+    fn background_image_for(&mut self, profile: Option<&str>) -> Option<BgTexture> {
+        let path = self.config.profile(profile).background_image.as_deref()?;
+        if let Some(entry) = self.bg_images.get(path) {
+            return entry.clone();
+        }
+        let path = path.to_path_buf();
+        let loaded = self.load_background_image(&path);
+        self.bg_images.insert(path, loaded.clone());
+        loaded
+    }
+
+    fn load_background_image(&self, path: &Path) -> Option<BgTexture> {
+        const MAX_FILE: u64 = 32 * 1024 * 1024;
+        const MAX_SIDE: u32 = 8_192;
+        const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
+        // SAFETY: COM/WIC and Direct3D calls with valid, size-checked buffers on the UI thread (COM initialized).
+        unsafe {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let stream = factory.CreateStream().ok()?;
+            stream.InitializeFromMemory(&bytes).ok()?;
+            let decoder = factory
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let (mut w, mut h) = (0u32, 0u32);
+            frame.GetSize(&mut w, &mut h).ok()?;
+            if !(1..=MAX_SIDE).contains(&w)
+                || !(1..=MAX_SIDE).contains(&h)
+                || u64::from(w) * u64::from(h) * 4 > MAX_PIXELS
+            {
+                return None;
+            }
+            let stride = w.checked_mul(4)?;
+            let mut pixels = vec![0u8; (stride as usize).checked_mul(h as usize)?];
+            let converter = factory.CreateFormatConverter().ok()?;
+            converter
+                .Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppRGBA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .ok()?;
+            converter.CopyPixels(std::ptr::null(), stride, &mut pixels).ok()?;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_IMMUTABLE,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                ..Default::default()
+            };
+            let data = D3D11_SUBRESOURCE_DATA {
+                pSysMem: pixels.as_ptr().cast(),
+                SysMemPitch: stride,
+                SysMemSlicePitch: 0,
+            };
+            let (mut texture, mut view) = (None, None);
+            self.device
+                .CreateTexture2D(&desc, Some(&data), Some(&mut texture))
+                .ok()?;
+            self.device
+                .CreateShaderResourceView(texture.as_ref()?, None, Some(&mut view))
+                .ok()?;
+            Some((view?, (w, h)))
+        }
+    }
+
     /// The settings window's parts at this DPI and size.
     pub fn settings_layout(&self) -> settings::Layout {
         let cell = self.measure("0", &self.chrome_formats[14]);
@@ -985,7 +1143,7 @@ impl Renderer {
             if view.confirm.is_some() {
                 self.draw_delete_confirm(view, layout);
             }
-            self.draw_titlebar("kurrilo settings", SETTINGS, view.chrome, &[], None, None);
+            self.draw_titlebar("kurrilo settings", (SETTINGS, 1.0), view.chrome, &[], None, None);
             let ended = self.d2d.EndDraw(None, None);
             self.d2d.SetTarget(&self.atlas_bitmap);
             ended?;
@@ -2667,7 +2825,7 @@ impl Renderer {
                 let name = scene.tabs.get(scene.chrome.active).map_or(&*frame.title, |t| t.title);
                 self.draw_titlebar(
                     name,
-                    frame.background,
+                    (frame.background, self.opacity(focused.profile)),
                     scene.chrome,
                     &scene.tabs,
                     scene.rename.as_ref(),
@@ -3720,7 +3878,7 @@ impl Renderer {
     unsafe fn draw_titlebar(
         &self,
         name: &str,
-        background: Rgb,
+        (background, opacity): (Rgb, f32),
         chrome: Chrome,
         tabs: &[Tab],
         rename: Option<&Rename>,
@@ -3731,11 +3889,26 @@ impl Renderer {
             return;
         }
         let strip = self.tabs_layout(tabs.len());
+        let light = !strip.shown()
+            && 0.299 * f32::from(background[0]) + 0.587 * f32::from(background[1]) + 0.114 * f32::from(background[2])
+                > 127.5;
         let white = |alpha| D2D1_COLOR_F {
             r: 1.0,
             g: 1.0,
             b: 1.0,
             a: alpha,
+        };
+        let ink = |alpha| {
+            if light {
+                D2D1_COLOR_F {
+                    r: 0.12,
+                    g: 0.14,
+                    b: 0.17,
+                    a: alpha,
+                }
+            } else {
+                white(alpha)
+            }
         };
         let rect = |left, right| D2D_RECT_F {
             left,
@@ -3748,18 +3921,25 @@ impl Renderer {
             if strip.shown() {
                 self.brush.SetColor(&color(TAB_BAR));
                 self.d2d.FillRectangle(&rect(0.0, width), &self.brush);
+            } else {
+                self.brush.SetColor(&D2D1_COLOR_F {
+                    a: opacity,
+                    ..color(background)
+                });
+                self.d2d.FillRectangle(&rect(0.0, width), &self.brush);
             }
             for button in BUTTONS {
                 let left = bar.button_left(width, button);
                 let rect = rect(left, left + bar.button_width);
-                if chrome.hovered == Some(button) {
+                let hovered = chrome.hovered == Some(button);
+                if hovered {
                     let pressed = chrome.pressed == Some(button);
                     self.brush.SetColor(&match button {
                         Button::Close => D2D1_COLOR_F {
                             a: if pressed { 0.9 } else { 1.0 },
                             ..color(CLOSE_RED)
                         },
-                        _ => white(if pressed { 0.2 } else { 0.1 }),
+                        _ => ink(if pressed { 0.18 } else { 0.1 }),
                     });
                     self.d2d.FillRectangle(&rect, &self.brush);
                 }
@@ -3769,7 +3949,12 @@ impl Renderer {
                     Button::Maximise => '\u{E922}',
                     Button::Close => '\u{E8BB}',
                 };
-                self.brush.SetColor(&white(1.0));
+                let icon_col = if hovered && button == Button::Close {
+                    white(1.0)
+                } else {
+                    ink(1.0)
+                };
+                self.brush.SetColor(&icon_col);
                 self.d2d.DrawText(
                     &[icon as u16],
                     &self.chrome_formats[1],
@@ -3787,7 +3972,7 @@ impl Renderer {
                 let tint = self
                     .config
                     .tab_bar_text_color
-                    .map_or(white(0.8), |c| D2D1_COLOR_F { a: 0.8, ..color(c) });
+                    .map_or(ink(0.85), |c| D2D1_COLOR_F { a: 0.85, ..color(c) });
                 self.brush.SetColor(&tint);
                 self.d2d.DrawText(
                     &title(name),
@@ -5223,6 +5408,10 @@ fn sprite_quads(text: &str, x: f32, y: f32, m: Metrics, colour: Rgb) -> Option<V
 
 /// A quad's `solid` for an image: its texture is `pad`'s in `drawn`, and `color` holds its source rect, from 0 to 1.
 const IMAGE: f32 = 2.0;
+/// Custom background image: composited with `preserve_alpha` so pane alpha stays exact.
+const BG_IMAGE: f32 = 3.0;
+/// Explicit cell background with `background-opacity-cells = true`: replaces RGB while keeping pane alpha exact.
+const CELL_BG: f32 = 4.0;
 
 /// D3D11's largest texture side.
 const MAX_TEXTURE: u32 = 16_384;

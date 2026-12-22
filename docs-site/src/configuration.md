@@ -128,6 +128,18 @@ An empty value (`key =`) resets a key to its default.
 | **Selection** | `selection-background = ` | Empty for the usual |
 | **Selected text** | `selection-foreground = ` | Empty for the usual |
 
+### Transparency & background image
+
+| Setting | Default | Description |
+|---|---|---|
+| **Background opacity** | `background-opacity = 1` | 0.0 (fully transparent) to 1.0 (opaque); text stays crisp and opaque |
+| **Apply opacity to cell backgrounds** | `background-opacity-cells = false` | Also make explicit cell backgrounds (like herdr, tmux, or Neovim) translucent |
+| **Background blur** | `background-blur = none` | Windows 11 backdrop blur shown behind a translucent background *(options: Off, Acrylic, Mica, Mica Alt)* |
+| **Background image** | `background-image = ` | Path to a PNG, JPEG, BMP, or WebP image; leave blank for none |
+| **Background image opacity** | `background-image-opacity = 1` | 0.0 to 1.0; lower values dim the image behind terminal text |
+| **Background image fit** | `background-image-fit = contain` | How the background image scales inside the terminal *(options: Contain, Cover, Stretch, None)* |
+| **Background image position** | `background-image-position = center` | Where the background image is anchored *(options: Center, Top left, Top center, Top right, Center left, Center right, Bottom left, Bottom center, Bottom right)* |
+
 ## Notifications and bell (`config`)
 
 ### Bell

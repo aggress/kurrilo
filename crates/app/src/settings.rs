@@ -226,7 +226,7 @@ impl Settings {
         // SAFETY: hwnd is this window.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let (width, height) = win::client_size(hwnd)?;
-        let (renderer, _) = Renderer::new(hwnd, dpi, width, height, config, false)?;
+        let (renderer, _) = Renderer::new(hwnd, dpi, width, height, config, false, false)?;
         let (test_tx, test_rx) = mpsc::channel();
         let mut settings = Self {
             hwnd,

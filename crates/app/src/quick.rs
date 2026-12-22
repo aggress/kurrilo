@@ -1,16 +1,16 @@
 //! The quick terminal. `kurrilo --quick` is the resident: it holds the global key, the tray icon and the quick
 //! window, and stays while a global key is set. Any kurrilo whose config sets one starts it if none is running.
 
-use kurrilo_config::Config;
 use kurrilo_config::keybind::{self, ALT, Action, CTRL, Key, SHIFT, SUPER, Trigger};
+use kurrilo_config::{BackgroundBlur, Config};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HLOCAL, HWND, LPARAM, LocalFree, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
-    DwmSetWindowAttribute,
+    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
@@ -165,30 +165,39 @@ pub(crate) fn take_keyboard(hwnd: HWND) {
     }
 }
 
-/// The system's acrylic blur behind the window, which its 86% background lets through. Without it (Windows
-/// 10) the desktop shows through unblurred; with transparency effects off it is solid. Its tint, and that solid,
-/// are dark under a dark background, as on the board.
-pub(crate) fn backdrop(hwnd: HWND, config: &Config) {
-    let [r, g, b] = config
-        .profile(config.default_profile.as_deref())
-        .background
-        .map(f32::from);
+/// Applies Windows 11 DWM backdrop (`none`, `acrylic`, `mica`, `mica-alt`) and dark/light tint behind a
+/// DirectComposition window. The quick terminal defaults to 86% acrylic when `opacity` and `blur` are unset.
+pub(crate) fn backdrop(hwnd: HWND, background: [u8; 3], opacity: f32, blur: BackgroundBlur, quick: bool) {
+    let [r, g, b] = background.map(f32::from);
     let dark = BOOL::from(0.299 * r + 0.587 * g + 0.114 * b < 127.5);
-    let all = MARGINS {
-        cxLeftWidth: -1,
-        cxRightWidth: -1,
-        cyTopHeight: -1,
-        cyBottomHeight: -1,
+    let eff_opacity = if quick && opacity >= 1.0 { 0.86 } else { opacity };
+    let eff_blur = if quick && opacity >= 1.0 && blur == BackgroundBlur::None {
+        BackgroundBlur::Acrylic
+    } else if eff_opacity < 1.0 {
+        blur
+    } else {
+        BackgroundBlur::None
     };
-    // SAFETY: hwnd is a live window; the value is the attribute's documented type and size.
+    let kind = match eff_blur {
+        BackgroundBlur::None => DWMSBT_NONE,
+        BackgroundBlur::Acrylic => DWMSBT_TRANSIENTWINDOW,
+        BackgroundBlur::Mica => DWMSBT_MAINWINDOW,
+        BackgroundBlur::MicaAlt => DWMSBT_TABBEDWINDOW,
+    };
+    let margins = if eff_blur == BackgroundBlur::None {
+        MARGINS::default()
+    } else {
+        MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        }
+    };
+    // SAFETY: hwnd is a live window; each value is the attribute's documented type and size.
     unsafe {
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &all);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            std::ptr::from_ref(&DWMSBT_TRANSIENTWINDOW).cast(),
-            4,
-        );
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, std::ptr::from_ref(&kind).cast(), 4);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, std::ptr::from_ref(&dark).cast(), 4);
     }
 }

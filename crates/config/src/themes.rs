@@ -34,6 +34,9 @@ const DEFAULT_ACCENTS: [Rgb; 4] = [
 pub const BUILTINS: &[(&str, &str)] = &[
     ("Dark", DARK),
     ("Light", LIGHT),
+    ("Obsidian Aperture", OBSIDIAN_APERTURE),
+    ("Estuary Glass", ESTUARY_GLASS),
+    ("Warm Vellum", WARM_VELLUM),
     ("Tokyo Night", TOKYO_NIGHT),
     ("Solarized Dark", SOLARIZED_DARK),
     ("Solarized Light", SOLARIZED_LIGHT),
@@ -568,13 +571,97 @@ palette = 14=#3192AA
 palette = 15=#8C959F
 ";
 
+/// Smoked midnight glass with crisp cyan/ice accents, mirrored from Lokkira's Obsidian Aperture theme.
+const OBSIDIAN_APERTURE: &str = "\
+background = #070D1E
+foreground = #F0F7FF
+cursor-color = #7DD3FC
+cursor-text = #070D1E
+selection-background = #163A5C
+selection-foreground = #F0F7FF
+background-opacity = 0.89
+background-blur = none
+palette = 0=#0F172A
+palette = 1=#FCA5A5
+palette = 2=#5EEAD4
+palette = 3=#FCD34D
+palette = 4=#38BDF8
+palette = 5=#818CF8
+palette = 6=#7DD3FC
+palette = 7=#E6F4FF
+palette = 8=#64748B
+palette = 9=#FECACA
+palette = 10=#99F6E4
+palette = 11=#FDE68A
+palette = 12=#93C5FD
+palette = 13=#A5B4FC
+palette = 14=#BAE6FD
+palette = 15=#F0F7FF
+";
+
+/// Deep coastal teal-charcoal acrylic glass with warm curlew terracotta and seafoam accents.
+const ESTUARY_GLASS: &str = "\
+background = #0F1A1D
+foreground = #E8F0EE
+cursor-color = #E07A5F
+cursor-text = #0F1A1D
+selection-background = #203D42
+selection-foreground = #E8F0EE
+background-opacity = 0.84
+background-blur = acrylic
+palette = 0=#18292D
+palette = 1=#F28482
+palette = 2=#7FC8A9
+palette = 3=#E9C46A
+palette = 4=#74B3CE
+palette = 5=#C7A4E0
+palette = 6=#72D6D1
+palette = 7=#D8E6E2
+palette = 8=#6E8A8F
+palette = 9=#F7A19F
+palette = 10=#A1DEC3
+palette = 11=#F2D68B
+palette = 12=#95CAE0
+palette = 13=#DABFF0
+palette = 14=#96E6E2
+palette = 15=#F2F8F6
+";
+
+/// Soft frosted paper-glass light theme with Windows 11 Mica and high-contrast ink tones.
+const WARM_VELLUM: &str = "\
+background = #F6F3EC
+foreground = #1E242B
+cursor-color = #B84A39
+cursor-text = #F6F3EC
+selection-background = #DDE6F0
+selection-foreground = #1E242B
+background-opacity = 0.90
+background-blur = mica
+palette = 0=#2B323B
+palette = 1=#B83B3B
+palette = 2=#2E6F4E
+palette = 3=#9A6312
+palette = 4=#1F5D99
+palette = 5=#7A428F
+palette = 6=#1B6E75
+palette = 7=#59636E
+palette = 8=#646F7A
+palette = 9=#992828
+palette = 10=#22593D
+palette = 11=#7D4F0B
+palette = 12=#164B7D
+palette = 13=#633075
+palette = 14=#14575C
+palette = 15=#1E242B
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_builtin_theme_parses_cleanly_with_zero_warnings() {
-        assert_eq!(BUILTINS.len(), 17);
+        assert_eq!(BUILTINS.len(), 20);
         for &(name, text) in BUILTINS {
             let mut cfg = Config::default();
             let mut warnings = Vec::new();

@@ -559,48 +559,200 @@ pub fn groups(page: Page, config: &Config, files: &Files) -> Vec<Group> {
         Page::Profile(_, Section::Appearance) => {
             let colour =
                 |key, label, about, c: Option<[u8; 3]>| text_row(key, label, about, c.map_or(String::new(), hex));
-            vec![group(
-                "Colours",
-                vec![
-                    Row {
-                        control: Control::Theme(Vec::new()),
-                        ..text_row(
-                            "theme",
-                            "Theme",
-                            "A built-in theme or file in themes\\; the colours below win over it",
-                            edit::get(files.config, "theme")
-                                .filter(|v| !v.is_empty())
-                                .unwrap_or_else(|| crate::themes::DEFAULT_THEME.into()),
-                        )
-                    },
-                    colour("background", "Background", "#RRGGBB", Some(shown.background)),
-                    colour("foreground", "Text", "#RRGGBB", Some(shown.foreground)),
-                    colour(
-                        "cursor-color",
-                        "Cursor",
-                        "Empty for the text's colour",
-                        shown.cursor_color,
-                    ),
-                    colour(
-                        "cursor-text",
-                        "Text under the cursor",
-                        "Empty for the background",
-                        shown.cursor_text,
-                    ),
-                    colour(
-                        "selection-background",
-                        "Selection",
-                        "Empty for the usual",
-                        shown.selection_background,
-                    ),
-                    colour(
-                        "selection-foreground",
-                        "Selected text",
-                        "Empty for the usual",
-                        shown.selection_foreground,
-                    ),
-                ],
-            )]
+            let blur_idx = match shown.background_blur {
+                crate::BackgroundBlur::None => 0,
+                crate::BackgroundBlur::Acrylic => 1,
+                crate::BackgroundBlur::Mica => 2,
+                crate::BackgroundBlur::MicaAlt => 3,
+            };
+            let blur_name = match shown.background_blur {
+                crate::BackgroundBlur::None => "none",
+                crate::BackgroundBlur::Acrylic => "acrylic",
+                crate::BackgroundBlur::Mica => "mica",
+                crate::BackgroundBlur::MicaAlt => "mica-alt",
+            };
+            let fit_idx = match shown.background_image_fit {
+                crate::BackgroundImageFit::Contain => 0,
+                crate::BackgroundImageFit::Cover => 1,
+                crate::BackgroundImageFit::Stretch => 2,
+                crate::BackgroundImageFit::None => 3,
+            };
+            let fit_name = match shown.background_image_fit {
+                crate::BackgroundImageFit::Contain => "contain",
+                crate::BackgroundImageFit::Cover => "cover",
+                crate::BackgroundImageFit::Stretch => "stretch",
+                crate::BackgroundImageFit::None => "none",
+            };
+            let pos_idx = match shown.background_image_position {
+                crate::BackgroundImagePosition::Center => 0,
+                crate::BackgroundImagePosition::TopLeft => 1,
+                crate::BackgroundImagePosition::TopCenter => 2,
+                crate::BackgroundImagePosition::TopRight => 3,
+                crate::BackgroundImagePosition::CenterLeft => 4,
+                crate::BackgroundImagePosition::CenterRight => 5,
+                crate::BackgroundImagePosition::BottomLeft => 6,
+                crate::BackgroundImagePosition::BottomCenter => 7,
+                crate::BackgroundImagePosition::BottomRight => 8,
+            };
+            let pos_name = match shown.background_image_position {
+                crate::BackgroundImagePosition::Center => "center",
+                crate::BackgroundImagePosition::TopLeft => "top-left",
+                crate::BackgroundImagePosition::TopCenter => "top-center",
+                crate::BackgroundImagePosition::TopRight => "top-right",
+                crate::BackgroundImagePosition::CenterLeft => "center-left",
+                crate::BackgroundImagePosition::CenterRight => "center-right",
+                crate::BackgroundImagePosition::BottomLeft => "bottom-left",
+                crate::BackgroundImagePosition::BottomCenter => "bottom-center",
+                crate::BackgroundImagePosition::BottomRight => "bottom-right",
+            };
+            vec![
+                group(
+                    "Colours",
+                    vec![
+                        Row {
+                            control: Control::Theme(Vec::new()),
+                            ..text_row(
+                                "theme",
+                                "Theme",
+                                "A built-in theme or file in themes\\; the colours below win over it",
+                                edit::get(files.config, "theme")
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or_else(|| crate::themes::DEFAULT_THEME.into()),
+                            )
+                        },
+                        colour("background", "Background", "#RRGGBB", Some(shown.background)),
+                        colour("foreground", "Text", "#RRGGBB", Some(shown.foreground)),
+                        colour(
+                            "cursor-color",
+                            "Cursor",
+                            "Empty for the text's colour",
+                            shown.cursor_color,
+                        ),
+                        colour(
+                            "cursor-text",
+                            "Text under the cursor",
+                            "Empty for the background",
+                            shown.cursor_text,
+                        ),
+                        colour(
+                            "selection-background",
+                            "Selection",
+                            "Empty for the usual",
+                            shown.selection_background,
+                        ),
+                        colour(
+                            "selection-foreground",
+                            "Selected text",
+                            "Empty for the usual",
+                            shown.selection_foreground,
+                        ),
+                    ],
+                ),
+                group(
+                    "Transparency & background image",
+                    vec![
+                        text_row(
+                            "background-opacity",
+                            "Background opacity",
+                            "0.0 (fully transparent) to 1.0 (opaque); text stays crisp and opaque",
+                            format!("{}", shown.background_opacity),
+                        ),
+                        toggle(
+                            "background-opacity-cells",
+                            "Apply opacity to cell backgrounds",
+                            "Also make explicit cell backgrounds (like herdr, tmux, or Neovim) translucent",
+                            shown.background_opacity_cells,
+                        ),
+                        Row {
+                            label: "Background blur".into(),
+                            about: "Windows 11 backdrop blur shown behind a translucent background".into(),
+                            line: format!("background-blur = {blur_name}"),
+                            control: Control::Choice(
+                                vec!["Off".into(), "Acrylic".into(), "Mica".into(), "Mica Alt".into()],
+                                blur_idx,
+                            ),
+                            set: edit::get(text, "background-blur").is_some(),
+                            change: Change::Choice(
+                                "background-blur",
+                                vec![
+                                    Some("none".into()),
+                                    Some("acrylic".into()),
+                                    Some("mica".into()),
+                                    Some("mica-alt".into()),
+                                ],
+                            ),
+                        },
+                        text_row(
+                            "background-image",
+                            "Background image",
+                            "Path to a PNG, JPEG, BMP, or WebP image; leave blank for none",
+                            shown
+                                .background_image
+                                .as_ref()
+                                .map_or(String::new(), |p| p.display().to_string()),
+                        ),
+                        text_row(
+                            "background-image-opacity",
+                            "Background image opacity",
+                            "0.0 to 1.0; lower values dim the image behind terminal text",
+                            format!("{}", shown.background_image_opacity),
+                        ),
+                        Row {
+                            label: "Background image fit".into(),
+                            about: "How the background image scales inside the terminal".into(),
+                            line: format!("background-image-fit = {fit_name}"),
+                            control: Control::Choice(
+                                vec!["Contain".into(), "Cover".into(), "Stretch".into(), "None".into()],
+                                fit_idx,
+                            ),
+                            set: edit::get(text, "background-image-fit").is_some(),
+                            change: Change::Choice(
+                                "background-image-fit",
+                                vec![
+                                    Some("contain".into()),
+                                    Some("cover".into()),
+                                    Some("stretch".into()),
+                                    Some("none".into()),
+                                ],
+                            ),
+                        },
+                        Row {
+                            label: "Background image position".into(),
+                            about: "Where the background image is anchored".into(),
+                            line: format!("background-image-position = {pos_name}"),
+                            control: Control::Choice(
+                                vec![
+                                    "Center".into(),
+                                    "Top left".into(),
+                                    "Top center".into(),
+                                    "Top right".into(),
+                                    "Center left".into(),
+                                    "Center right".into(),
+                                    "Bottom left".into(),
+                                    "Bottom center".into(),
+                                    "Bottom right".into(),
+                                ],
+                                pos_idx,
+                            ),
+                            set: edit::get(text, "background-image-position").is_some(),
+                            change: Change::Choice(
+                                "background-image-position",
+                                vec![
+                                    Some("center".into()),
+                                    Some("top-left".into()),
+                                    Some("top-center".into()),
+                                    Some("top-right".into()),
+                                    Some("center-left".into()),
+                                    Some("center-right".into()),
+                                    Some("bottom-left".into()),
+                                    Some("bottom-center".into()),
+                                    Some("bottom-right".into()),
+                                ],
+                            ),
+                        },
+                    ],
+                ),
+            ]
         }
         Page::Profile(_, Section::Bell) => vec![
             group("Bell", vec![features(shown.bell_features)]),
@@ -965,5 +1117,41 @@ mod tests {
         assert!(text.contains("activity-line-text-color = #ffd166"));
         assert!(apply("", &Change::Key("tab-bar-text-color"), &Value::Text("bad".into())).is_err());
         assert!(apply("", &Change::Key("activity-line-text-color"), &Value::Text("bad".into())).is_err());
+    }
+
+    #[test]
+    fn transparency_and_background_image_rows_round_trip() {
+        let config = Config::default();
+        let files = Files {
+            config: "",
+            profiles: Vec::new(),
+        };
+        let app_groups = groups(Page::Profile(None, Section::Appearance), &config, &files);
+        let bg = app_groups
+            .iter()
+            .find(|g| g.title == "Transparency & background image")
+            .unwrap();
+        assert_eq!(bg.rows.len(), 7);
+        assert_eq!(bg.rows[0].line, "background-opacity = 1");
+        assert_eq!(bg.rows[2].line, "background-blur = none");
+        assert_eq!(bg.rows[3].line, "background-image = ");
+
+        let text = apply("", &Change::Key("background-opacity"), &Value::Text("0.85".into())).unwrap();
+        let text = apply(
+            &text,
+            &Change::Choice("background-blur", vec![Some("none".into()), Some("acrylic".into())]),
+            &Value::Choice(1),
+        )
+        .unwrap();
+        let text = apply(
+            &text,
+            &Change::Key("background-image"),
+            &Value::Text(r"C:\img\bg.png".into()),
+        )
+        .unwrap();
+        assert!(text.contains("background-opacity = 0.85"));
+        assert!(text.contains("background-blur = acrylic"));
+        assert!(text.contains(r"background-image = C:\img\bg.png"));
+        assert!(apply("", &Change::Key("background-opacity"), &Value::Text("2.0".into())).is_err());
     }
 }

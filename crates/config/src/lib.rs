@@ -25,6 +25,20 @@ pub struct Config {
     /// In DIPs, so 13 matches Ghostty's 13 points on a Mac.
     pub font_size: f32,
     pub background: Rgb,
+    /// Terminal background opacity (`background-opacity`, `0.0..=1.0`, default `1.0`).
+    pub background_opacity: f32,
+    /// Apply `background-opacity` to cells with explicit background colours (`background-opacity-cells`).
+    pub background_opacity_cells: bool,
+    /// Windows 11 DWM backdrop blur when `background-opacity < 1.0` (`background-blur`).
+    pub background_blur: BackgroundBlur,
+    /// Optional custom background image path (`background-image`).
+    pub background_image: Option<PathBuf>,
+    /// Opacity of the custom background image (`background-image-opacity`, `0.0..=1.0`, default `1.0`).
+    pub background_image_opacity: f32,
+    /// How the custom background image scales to the window (`background-image-fit`).
+    pub background_image_fit: BackgroundImageFit,
+    /// Where the custom background image is anchored (`background-image-position`).
+    pub background_image_position: BackgroundImagePosition,
     pub foreground: Rgb,
     /// Palette entries the config changes, in the order set.
     pub palette: Vec<(u8, Rgb)>,
@@ -85,6 +99,41 @@ pub struct Config {
     pub profiles: Vec<Profile>,
 }
 
+/// Windows 11 DWM backdrop blur behind a translucent window (`background-blur`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundBlur {
+    #[default]
+    None,
+    Acrylic,
+    Mica,
+    MicaAlt,
+}
+
+/// How `background-image` scales to fit the viewport (`background-image-fit`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundImageFit {
+    #[default]
+    Contain,
+    Cover,
+    Stretch,
+    None,
+}
+
+/// Anchor position for `background-image` (`background-image-position`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundImagePosition {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    #[default]
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
 /// Whether dragging a remote folder out of a pane zips it (`drag-folder-zip`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DragFolderZip {
@@ -135,6 +184,13 @@ impl Default for Config {
             font_family: Vec::new(),
             font_size: 13.0,
             background: [0x28, 0x2C, 0x34],
+            background_opacity: 1.0,
+            background_opacity_cells: false,
+            background_blur: BackgroundBlur::None,
+            background_image: None,
+            background_image_opacity: 1.0,
+            background_image_fit: BackgroundImageFit::Contain,
+            background_image_position: BackgroundImagePosition::Center,
             foreground: [0xFF, 0xFF, 0xFF],
             palette: Vec::new(),
             cursor_color: None,
@@ -177,7 +233,7 @@ impl Default for Config {
     }
 }
 
-pub(crate) const COLOUR_KEYS: [&str; 7] = [
+pub(crate) const COLOUR_KEYS: [&str; 10] = [
     "background",
     "foreground",
     "palette",
@@ -185,16 +241,26 @@ pub(crate) const COLOUR_KEYS: [&str; 7] = [
     "cursor-text",
     "selection-background",
     "selection-foreground",
+    "background-opacity",
+    "background-opacity-cells",
+    "background-blur",
 ];
 
 /// What a profile file may set besides its `name`; the rest is the window's.
-const PROFILE_KEYS: [&str; 12] = [
+const PROFILE_KEYS: [&str; 19] = [
     "command",
     "font-size",
     "window-padding-x",
     "window-padding-y",
     "working-directory",
     "theme",
+    "background-opacity",
+    "background-opacity-cells",
+    "background-blur",
+    "background-image",
+    "background-image-opacity",
+    "background-image-fit",
+    "background-image-position",
     "bell-features",
     "desktop-notifications",
     "activity-progress",
@@ -552,6 +618,13 @@ impl Config {
                 "font-family" => self.font_family.clear(),
                 "font-size" => self.font_size = default.font_size,
                 "background" => self.background = default.background,
+                "background-opacity" => self.background_opacity = default.background_opacity,
+                "background-opacity-cells" => self.background_opacity_cells = default.background_opacity_cells,
+                "background-blur" => self.background_blur = default.background_blur,
+                "background-image" => self.background_image = None,
+                "background-image-opacity" => self.background_image_opacity = default.background_image_opacity,
+                "background-image-fit" => self.background_image_fit = default.background_image_fit,
+                "background-image-position" => self.background_image_position = default.background_image_position,
                 "foreground" => self.foreground = default.foreground,
                 "palette" => self.palette.clear(),
                 "cursor-color" => self.cursor_color = None,
@@ -606,6 +679,46 @@ impl Config {
                     _ => Err("expected a size from 4 to 200"),
                 },
                 "background" => colour(value).map(|c| self.background = c),
+                "background-opacity" => opacity(value).map(|o| self.background_opacity = o),
+                "background-opacity-cells" => boolean(value).map(|b| self.background_opacity_cells = b),
+                "background-blur" => match value.to_ascii_lowercase().as_str() {
+                    "false" | "none" | "off" | "0" => Ok(BackgroundBlur::None),
+                    "true" | "acrylic" => Ok(BackgroundBlur::Acrylic),
+                    "mica" => Ok(BackgroundBlur::Mica),
+                    "mica-alt" => Ok(BackgroundBlur::MicaAlt),
+                    _ => Err("expected `none`, `acrylic`, `mica`, `mica-alt`, `true` or `false`"),
+                }
+                .map(|b| self.background_blur = b),
+                "background-image" => {
+                    if unsafe_path(value) {
+                        Err("UNC and Windows device paths aren't allowed")
+                    } else {
+                        self.background_image = Some(PathBuf::from(value));
+                        Ok(())
+                    }
+                }
+                "background-image-opacity" => opacity(value).map(|o| self.background_image_opacity = o),
+                "background-image-fit" => match value.to_ascii_lowercase().as_str() {
+                    "contain" => Ok(BackgroundImageFit::Contain),
+                    "cover" => Ok(BackgroundImageFit::Cover),
+                    "stretch" => Ok(BackgroundImageFit::Stretch),
+                    "none" => Ok(BackgroundImageFit::None),
+                    _ => Err("expected `contain`, `cover`, `stretch` or `none`"),
+                }
+                .map(|f| self.background_image_fit = f),
+                "background-image-position" => match value.to_ascii_lowercase().as_str() {
+                    "top-left" => Ok(BackgroundImagePosition::TopLeft),
+                    "top-center" => Ok(BackgroundImagePosition::TopCenter),
+                    "top-right" => Ok(BackgroundImagePosition::TopRight),
+                    "center-left" => Ok(BackgroundImagePosition::CenterLeft),
+                    "center" => Ok(BackgroundImagePosition::Center),
+                    "center-right" => Ok(BackgroundImagePosition::CenterRight),
+                    "bottom-left" => Ok(BackgroundImagePosition::BottomLeft),
+                    "bottom-center" => Ok(BackgroundImagePosition::BottomCenter),
+                    "bottom-right" => Ok(BackgroundImagePosition::BottomRight),
+                    _ => Err("expected `center`, `top-left`, `top-center`, `top-right`, `center-left`, `center-right`, `bottom-left`, `bottom-center` or `bottom-right`"),
+                }
+                .map(|p| self.background_image_position = p),
                 "foreground" => colour(value).map(|c| self.foreground = c),
                 "palette" => palette(value).map(|entry| self.palette.push(entry)),
                 "cursor-color" => colour(value).map(|c| self.cursor_color = Some(c)),
@@ -733,6 +846,14 @@ impl Config {
                 line.at, line.key
             ));
         }
+    }
+}
+
+/// Opacity in `0.0..=1.0`, finite.
+fn opacity(value: &str) -> Result<f32, &'static str> {
+    match value.parse::<f32>() {
+        Ok(o) if o.is_finite() && (0.0..=1.0).contains(&o) => Ok(o),
+        _ => Err("expected an opacity from 0.0 to 1.0"),
     }
 }
 
@@ -1252,6 +1373,31 @@ mod tests {
     }
 
     #[test]
+    fn translucent_themes_set_opacity_and_blur_and_config_overrides_them() {
+        let (config, warnings) = load_files(&[("/c/config", "theme = Obsidian Aperture\n")]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.background, [0x07, 0x0D, 0x1E]);
+        assert_eq!(config.foreground, [0xF0, 0xF7, 0xFF]);
+        assert!((config.background_opacity - 0.89).abs() < 1e-6);
+        assert_eq!(config.background_blur, BackgroundBlur::None);
+
+        let (config, warnings) = load_files(&[(
+            "/c/config",
+            "theme = Estuary Glass\nbackground-opacity = 0.95\nbackground-blur = mica\n",
+        )]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.background, [0x0F, 0x1A, 0x1D]);
+        assert!((config.background_opacity - 0.95).abs() < 1e-6);
+        assert_eq!(config.background_blur, BackgroundBlur::Mica);
+
+        let (config, warnings) = load_files(&[("/c/config", "theme = Warm Vellum\n")]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.background, [0xF6, 0xF3, 0xEC]);
+        assert!((config.background_opacity - 0.90).abs() < 1e-6);
+        assert_eq!(config.background_blur, BackgroundBlur::Mica);
+    }
+
+    #[test]
     fn campbell_is_built_in_and_light_dark_picks_dark() {
         let (config, warnings) = load_files(&[("/c/config", "theme = light:Nope,dark:Campbell\n")]);
         assert_eq!(warnings, Vec::<String>::new());
@@ -1356,5 +1502,67 @@ mod tests {
         assert_eq!(cfg.tab_bar_text_color, None);
         assert_eq!(cfg.activity_line_text_color, None);
         assert_eq!(w.len(), 2);
+    }
+
+    #[test]
+    fn transparency_blur_and_background_image_parse_reset_and_validate() {
+        let def = Config::default();
+        assert_eq!(def.background_opacity, 1.0);
+        assert!(!def.background_opacity_cells);
+        assert_eq!(def.background_blur, BackgroundBlur::None);
+        assert_eq!(def.background_image, None);
+        assert_eq!(def.background_image_opacity, 1.0);
+        assert_eq!(def.background_image_fit, BackgroundImageFit::Contain);
+        assert_eq!(def.background_image_position, BackgroundImagePosition::Center);
+
+        let (cfg, w) = load_files(&[(
+            "/c/config",
+            "background-opacity = 0.82\n\
+             background-opacity-cells = true\n\
+             background-blur = acrylic\n\
+             background-image = C:\\wallpapers\\bg.png\n\
+             background-image-opacity = 0.35\n\
+             background-image-fit = cover\n\
+             background-image-position = bottom-right\n",
+        )]);
+        assert!(w.is_empty(), "{w:?}");
+        assert!((cfg.background_opacity - 0.82).abs() < 1e-6);
+        assert!(cfg.background_opacity_cells);
+        assert_eq!(cfg.background_blur, BackgroundBlur::Acrylic);
+        assert_eq!(
+            cfg.background_image.as_deref(),
+            Some(Path::new(r"C:\wallpapers\bg.png"))
+        );
+        assert!((cfg.background_image_opacity - 0.35).abs() < 1e-6);
+        assert_eq!(cfg.background_image_fit, BackgroundImageFit::Cover);
+        assert_eq!(cfg.background_image_position, BackgroundImagePosition::BottomRight);
+
+        // Ghostty boolean blur aliases + mica/mica-alt + empty resets
+        let (cfg, w) = load_files(&[(
+            "/c/config",
+            "background-blur = true\nbackground-blur = mica-alt\nbackground-opacity = 0.5\nbackground-opacity =\nbackground-image = a.png\nbackground-image =\n",
+        )]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(cfg.background_blur, BackgroundBlur::MicaAlt);
+        assert_eq!(cfg.background_opacity, 1.0);
+        assert_eq!(cfg.background_image, None);
+
+        // Reject out-of-range opacity, invalid blur/fit/position, and UNC image paths
+        let (cfg, w) = load_files(&[(
+            "/c/config",
+            "background-opacity = 1.5\n\
+             background-image-opacity = -0.1\n\
+             background-blur = gaussian\n\
+             background-image = \\\\evil\\share\\bg.png\n\
+             background-image-fit = tile\n\
+             background-image-position = nowhere\n",
+        )]);
+        assert_eq!(cfg.background_opacity, 1.0);
+        assert_eq!(cfg.background_image_opacity, 1.0);
+        assert_eq!(cfg.background_blur, BackgroundBlur::None);
+        assert_eq!(cfg.background_image, None);
+        assert_eq!(cfg.background_image_fit, BackgroundImageFit::Contain);
+        assert_eq!(cfg.background_image_position, BackgroundImagePosition::Center);
+        assert_eq!(w.len(), 6);
     }
 }

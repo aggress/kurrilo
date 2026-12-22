@@ -89,14 +89,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXPADDEDBORDER, SM_CYDRAG, SM_CYSIZEFRAME, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWDEFAULT,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_METRICS_INDEX,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
-    WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_PAINT, WM_PASTE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
-    WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_PAINT,
+    WM_PASTE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -982,10 +982,10 @@ pub fn run(quick: bool) -> Result<()> {
         if RegisterClassW(&class) == 0 {
             return Err(windows::core::Error::from_thread().into());
         }
-        // The quick terminal starts hidden, off the taskbar and out of Alt+Tab, and is placed as it is shown.
+        // Both windows use DirectComposition (WS_EX_NOREDIRECTIONBITMAP) so opacity and Windows 11 blur work live.
         let (ex, style) = match quick {
             true => (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, WS_POPUP),
-            false => (WINDOW_EX_STYLE::default(), WS_OVERLAPPEDWINDOW),
+            false => (WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW),
         };
         CreateWindowExW(
             ex,
@@ -1033,7 +1033,15 @@ pub fn run(quick: bool) -> Result<()> {
         };
     }
     let (width, height) = if quick { client_size(hwnd)? } else { (width, height) };
-    let (mut renderer, font_warnings) = Renderer::new(hwnd, dpi, width, height, &config, quick)?;
+    let (mut renderer, font_warnings) = Renderer::new(hwnd, dpi, width, height, &config, quick, true)?;
+    let initial_profile = config.profile(config.default_profile.as_deref());
+    quick::backdrop(
+        hwnd,
+        initial_profile.background,
+        initial_profile.background_opacity,
+        initial_profile.background_blur,
+        quick,
+    );
     if !quick {
         // At most 120 × 30 cells, as Windows Terminal opens, rather than Windows' three quarters of the screen.
         let profile = config.default_profile.as_deref();
@@ -1159,7 +1167,6 @@ pub fn run(quick: bool) -> Result<()> {
     // SAFETY: hwnd is this window; a timer without a callback posts WM_TIMER.
     unsafe { SetTimer(Some(hwnd), 1, GetCaretBlinkTime(), None) };
     if quick {
-        quick::backdrop(hwnd, &config);
         warnings.extend(quick::register(hwnd, &config));
         quick::tray(hwnd, true);
     } else {
@@ -4129,10 +4136,22 @@ impl App {
         Ok(id)
     }
 
+    fn apply_backdrop(&self) {
+        let profile = self.config.0.profile(self.tabs[self.active].profile.as_deref());
+        quick::backdrop(
+            self.hwnd,
+            profile.background,
+            profile.background_opacity,
+            profile.background_blur,
+            self.quick.is_some(),
+        );
+    }
+
     fn show_tab(&mut self, i: usize) -> Result<()> {
         self.cancel_drop();
         self.cancel_tab_drag();
         self.active = i;
+        self.apply_backdrop();
         self.seen(i);
         self.show_activity()?;
         // Its entry has gone from under the mouse; the next move lights what is there now.
@@ -5062,11 +5081,12 @@ impl App {
                 return Ok(());
             }
             Some(_) => {
-                quick::backdrop(self.hwnd, config);
                 self.warnings.extend(quick::register(self.hwnd, config));
             }
             None => quick::ensure(config),
         }
+        self.apply_backdrop();
+        let (config, _) = &self.config;
         self.warnings.extend(self.renderer.set_config(config)?);
         // The Control API doesn't reach the quick terminal.
         match (&self.control, config.control_api && self.quick.is_none()) {

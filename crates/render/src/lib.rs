@@ -4,6 +4,7 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
 pub mod activity;
+pub mod bg_image;
 pub mod chrome;
 pub mod confirm;
 pub mod copy;
