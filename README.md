@@ -19,7 +19,8 @@
     <a href="#built-for-agentic-development">Agentic Workflow</a> &nbsp;·&nbsp;
     <a href="#works-with-herdr-and-tmux">Remote Drag &amp; Drop</a> &nbsp;·&nbsp;
     <a href="#configuration--profiles">Configuration</a> &nbsp;·&nbsp;
-    <a href="docs-site/src/file-dragging.md">Remote Setup</a> &nbsp;·&nbsp;
+    <a href="https://aggress.github.io/kurrilo/">Docs</a> &nbsp;·&nbsp;
+    <a href="https://aggress.github.io/kurrilo/file-dragging.html">Remote Setup</a> &nbsp;·&nbsp;
     <a href="ARCHITECTURE.md">Architecture</a> &nbsp;·&nbsp;
     <a href="docs/security-model.md">Security</a>
   </strong>
@@ -75,7 +76,7 @@ kurrilo detects remote [herdr](https://herdr.dev) and `tmux` sessions over SSH s
   - **Pane-aware drag-out:** `Shift`+click a filename or folder inside any `herdr` pane and drag it straight to Windows Explorer; kurrilo resolves the pane's working directory, prompts to `.zip` large folders, streams over SFTP with live activity-line progress, and tags files with Windows' Mark-of-the-Web (`Zone.Identifier`) with no extra security prompt.
   - **Zoomed and split panes:** handles active/zoomed workspaces and multi-pane layouts without `tmux -CC` control mode. Requires `herdr` **0.9.5** (or later speaking protocol 22) on the remote `PATH` (or `~/.local/bin/herdr`).
 - **`tmux`:** supports the same pane-aware drag-in, clipboard image paste, and drag-out across splits and zoomed windows. Add `set -g allow-passthrough on` to `~/.tmux.conf`.
-- **Remote host setup:** uses Windows' built-in `ssh.exe`/`sftp.exe`, a POSIX `sh` plus `herdr` or `tmux`, and `shell-integration/kurrilo.bash` in `~/.bashrc`. See the **[File Dragging & Remote Setup guide](docs-site/src/file-dragging.md)** for the snippet and step-by-step usage.
+- **Remote host setup:** uses Windows' built-in `ssh.exe`/`sftp.exe`, a POSIX `sh` plus `herdr` or `tmux`, and `shell-integration/kurrilo.bash` in `~/.bashrc`. See the **[File Dragging & Remote Setup guide](https://aggress.github.io/kurrilo/file-dragging.html)** for the snippet and step-by-step usage.
 
 <p align="center">
   <img src="docs/media/herdr-dark.png" alt="kurrilo driving a remote herdr session over SSH">
@@ -261,7 +262,8 @@ This codebase is written mostly by AI agents, directed, tested, and reviewed by 
 
 ## Documentation
 
-- [File Dragging & Remote Setup](docs-site/src/file-dragging.md)
+- [Documentation site](https://aggress.github.io/kurrilo/)
+- [File Dragging & Remote Setup](https://aggress.github.io/kurrilo/file-dragging.html)
 - [Architecture](ARCHITECTURE.md)
 - [Security Model](docs/security-model.md)
 - [Contributing](CONTRIBUTING.md)

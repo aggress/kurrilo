@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.22.3] - 2026-12-20
 
 ### Added
-- Added Microsoft Store install link (`https://apps.microsoft.com/detail/9MV5KFH23RDZ` / `winget install 9MV5KFH23RDZ`) as the primary recommended install method in `README.md` (`K-103`).
+- Added Microsoft Store install link (`https://apps.microsoft.com/detail/9MV5KFH23RDZ` / `winget install 9MV5KFH23RDZ`) as the primary recommended install method in `README.md`.
 
 ### Fixed
 - Fixed live remote drag-out progress not appearing in the activity line during transfer (`post_progress` now triggers `WM_PAINT` via `InvalidateRect` so updates paint even while `SHDoDragDrop` is inside COM's modal wait loop, active file-transfer progress takes priority over background OSC 7501 `Working` items in `Part::Progress`, and drag-out progress is scoped to the active tab only).
@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.22.1] - 2026-12-20
 
 ### Added
-- Custom dark-theme in-app confirmation dialog for remote folder drag-out `.zip` preflight (`Download as .zip` / `Download unpacked` / `Cancel`), replacing Windows' native `MessageBoxW` (`K-107`).
+- Custom dark-theme confirmation dialog for remote folder drag-out `.zip` preflight (`Download as .zip` / `Download unpacked` / `Cancel`), replacing Windows' native `MessageBoxW`.
 - Right-clicking the empty titlebar area beside multiple tabs now opens the profiles & settings menu (matching single-tab mode).
 - Dedicated `File Dragging & Remote Setup` documentation page (`docs-site/src/file-dragging.md`) covering `~/.bashrc` setup, what is inside `kurrilo.bash`, and `Shift` + click drag-out instructions.
 
@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.22.0] - 2026-12-19
 
 ### Added
-- Configurable font family and text colour for the tab bar (`tab-bar-font-family`, `tab-bar-text-color`) and activity line (`activity-line-font-family`, `activity-line-text-color`), editable in `config` and in Settings (**Appearance → Tab bar** and **Activity line → Appearance**) with live reload and installed-font picker previews (`K-106`).
+- Configurable font family and text colour for the tab bar (`tab-bar-font-family`, `tab-bar-text-color`) and activity line (`activity-line-font-family`, `activity-line-text-color`), editable in `config` and in Settings (**Appearance → Tab bar** and **Activity line → Appearance**) with live reload and installed-font picker previews.
 - Added the `Why It Was Built` section to `README.md`.
 
 ## [0.21.1] - 2026-12-19
@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 *(Note: `v0.21.0` was tagged without a published GitHub Release after `CRATE_NOTICES.md` tripped CI's freshness check; `v0.21.1` carries all `v0.21.0` changes plus the packaging updates below.)*
 
 ### Added
-- Unsigned x64 MSIX packaging (`packaging/msix/AppxManifest.xml.in`, `scripts/msix-pack`, `MakeAppx.exe` CI job, `MinVersion="10.0.22000.0"` Windows 11 x64) for Microsoft Store submission (`K-103`).
+- Unsigned x64 MSIX packaging (`packaging/msix/AppxManifest.xml.in`, `scripts/msix-pack`, `MakeAppx.exe` CI job, `MinVersion="10.0.22000.0"` Windows 11 x64) for Microsoft Store submission.
 - `PRIVACY.md` (zero telemetry / zero background network requests) and explicit Windows 11 (x64, 24H2 build 26100) tested-platform statement in `README.md`.
 - Pre-release + tag-gated release promotion workflow (`.github/workflows/promote-release.yml`, `scripts/promote-release`) so releases are promoted to `latest` only after `scripts/release-gate` passes on the CI-built zip and MSIX (`A-242`).
 
