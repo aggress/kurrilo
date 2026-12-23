@@ -1411,6 +1411,21 @@ pub enum MouseButton {
 }
 
 /// What `input` sends a program that has asked for the mouse; `wheel` turns it into a wheel notch, up if true.
+/// Opt-in click diagnostic log when `KURRILO_MOUSE_LOG` is set (off by default; press/release only).
+fn log_mouse(line: impl FnOnce() -> String) {
+    static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let log = LOG.get_or_init(|| {
+        std::env::var_os("KURRILO_MOUSE_LOG")
+            .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok())
+            .map(std::sync::Mutex::new)
+    });
+    if let Some(m) = log
+        && let Ok(mut f) = m.lock()
+    {
+        let _ = writeln!(f, "{}", line());
+    }
+}
+
 fn report(
     encoder: &mut mouse::Encoder,
     event: &mut mouse::Event,
@@ -1419,8 +1434,13 @@ fn report(
     wheel: Option<bool>,
 ) -> Result<Vec<u8>, VtError> {
     let (w, h) = input.cell;
+    encoder.set_options_from_terminal(terminal);
+    // Match Windows Terminal: ignore SGR-Pixel (?1016h) and keep 1-based SGR cell coordinates so multiplexers
+    // that leak a child's ?1016h while parsing SGR as cells never receive pixel coordinates as row/col.
+    if terminal.mode(Mode::SGR_PIXELS_MOUSE)? {
+        encoder.set_format(mouse::Format::Sgr);
+    }
     encoder
-        .set_options_from_terminal(terminal)
         .set_size(mouse::EncoderSize {
             screen_width: u32::from(terminal.cols()?) * w,
             screen_height: u32::from(terminal.rows()?) * h,
@@ -2208,8 +2228,9 @@ pub fn run(
     let mut pinned = None;
     let (mut encoder, mut key_event) = (key::Encoder::new()?, key::Event::new()?);
     let (mut mouse_encoder, mut mouse_event) = (mouse::Encoder::new()?, mouse::Event::new()?);
-    // Where a drag began, and the mouse's last place, for the wheel.
-    let (mut anchor, mut last_mouse) = (None, None::<MouseInput>);
+    // Where a drag began, the mouse's last place for the wheel, and the last motion packet sent to avoid flooding
+    // SSH/ConPTY with duplicate sub-cell motion reports.
+    let (mut anchor, mut last_mouse, mut last_motion) = (None, None::<MouseInput>, Vec::<u8>::new());
     let mut click_to_move = config.cursor_click_to_move;
     let mut copy_on_select = config.copy_on_select;
     // A program's copy (herdr's, tmux's, vim's): Windows has one clipboard, so every location is it. Reads are never
@@ -2436,10 +2457,43 @@ pub fn run(
                 {
                     last_mouse = Some(input);
                     let bytes = report(&mut mouse_encoder, &mut mouse_event, &terminal, &input, None)?;
-                    pty_in.borrow_mut().write_all(&bytes)?;
+                    if input.action == MouseAction::Motion {
+                        if bytes.is_empty() || bytes == last_motion {
+                            continue;
+                        }
+                        last_motion.clone_from(&bytes);
+                    } else {
+                        last_motion.clear();
+                        let (cols, rows) = (terminal.cols().unwrap_or(0), terminal.rows().unwrap_or(0));
+                        log_mouse(|| {
+                            format!(
+                                "vt report action={:?} btn={:?} cols={cols} rows={rows} at=({:.1},{:.1}) cell={}x{} bytes={:?}",
+                                input.action,
+                                input.button,
+                                input.at[0],
+                                input.at[1],
+                                input.cell.0,
+                                input.cell.1,
+                                String::from_utf8_lossy(&bytes)
+                            )
+                        });
+                    }
+                    if !bytes.is_empty() {
+                        pty_in.borrow_mut().write_all(&bytes)?;
+                    }
                 }
                 Event::Mouse(input) => {
                     last_mouse = Some(input);
+                    last_motion.clear();
+                    if input.action != MouseAction::Motion {
+                        let (cols, rows) = (terminal.cols().unwrap_or(0), terminal.rows().unwrap_or(0));
+                        log_mouse(|| {
+                            format!(
+                                "vt select action={:?} btn={:?} cols={cols} rows={rows} at=({:.1},{:.1}) cell={}x{}",
+                                input.action, input.button, input.at[0], input.at[1], input.cell.0, input.cell.1
+                            )
+                        });
+                    }
                     if input.button == Some(MouseButton::Left) || input.action == MouseAction::Release {
                         let clicked = select(&terminal, &input, &mut anchor)?;
                         if let Some(at) = clicked.filter(|_| click_to_move && input.mods == 0) {

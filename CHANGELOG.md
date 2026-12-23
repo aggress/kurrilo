@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-23
+
+### Fixed
+- **Performance (swap chain):** Keep opaque windows (`background-opacity = 1.0`, the default) on `CreateSwapChainForHwnd` (`DXGI_ALPHA_MODE_IGNORE`, Independent Flip) for zero overhead, and use triple-buffered DirectComposition (`BufferCount: 3` + `Present(0, 0)`) when transparency is enabled so DWM never double-waits on VSync.
+- **Mouse offset & hover flood in multiplexers (`herdr`):** Stay on 1-based SGR cell coordinates even when a child app leaks `CSI ? 1016 h` (SGR-Pixel mouse mode), preventing pixel coordinates from being misread as rows/columns.
+- **Drag lag:** Deduplicate consecutive sub-cell mouse motion reports before writing to ConPTY/SSH so high-polling mice don't flood mouse-tracking TUIs during drag selection.
+
 ## [0.23.0] - 2026-12-22
 
 ### Added

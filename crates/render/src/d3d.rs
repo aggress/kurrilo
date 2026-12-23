@@ -366,7 +366,8 @@ impl Renderer {
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
+                // Triple-buffer DirectComposition swap chains so DWM holding the front buffer never stalls presents.
+                BufferCount: if composition { 3 } else { 2 },
                 // A composition swap chain must stretch.
                 Scaling: if composition {
                     DXGI_SCALING_STRETCH
@@ -645,8 +646,11 @@ impl Renderer {
         (fit(r - l - left - right, m.cell.0), fit(b - t - top - bottom, m.cell.1))
     }
 
-    /// The pane's background opacity; the quick terminal defaults to 86% unless overridden.
+    /// The pane's background opacity; opaque on non-composition windows, 86% default in the quick terminal.
     fn opacity(&self, profile: Option<&str>) -> f32 {
+        if !self.composition {
+            return 1.0;
+        }
         let opacity = self.config.profile(profile).background_opacity;
         if self.quick && opacity >= 1.0 { 0.86 } else { opacity }
     }
@@ -839,8 +843,10 @@ impl Renderer {
         // Textures not drawn this frame go.
         self.textures.retain(|_, (.., drawn)| std::mem::take(drawn));
         self.draw_chrome(scene)?;
-        // SAFETY: the swap chain is live.
-        unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok() }
+        // SAFETY: the swap chain is live. DirectComposition swap chains are always VSynced by DWM, so sync
+        // interval 0 avoids double-waiting for VSync while staying tear-free.
+        let sync = u32::from(!self.composition);
+        unsafe { self.swap_chain.Present(sync, DXGI_PRESENT(0)).ok() }
     }
 
     /// Each pane's background and cells at its place, a veil over those without the keyboard, then the dividers.

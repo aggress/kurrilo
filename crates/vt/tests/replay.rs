@@ -699,6 +699,25 @@ fn the_mouse_selects_and_copies_or_goes_to_a_program_that_asks() {
     ]);
     assert_eq!(written, b"\x1b[<0;3;2M\x1b[<0;3;2m");
     assert_eq!(frame.selected, None);
+    // Sub-cell drag motion within the same cell is deduplicated so high-polling mice don't flood ConPTY/SSH.
+    let (written, _) = queued(vec![
+        out("\x1b[?1002h\x1b[?1006h"),
+        mouse(MouseAction::Press, left, 2.0, 1),
+        mouse(MouseAction::Motion, left, 2.1, 1),
+        mouse(MouseAction::Motion, left, 2.2, 1),
+        mouse(MouseAction::Motion, left, 2.3, 1),
+        mouse(MouseAction::Motion, left, 3.1, 1),
+        mouse(MouseAction::Motion, left, 3.4, 1),
+        mouse(MouseAction::Release, left, 3.4, 1),
+    ]);
+    assert_eq!(written, b"\x1b[<0;3;2M\x1b[<32;3;2M\x1b[<32;4;2M\x1b[<0;4;2m");
+    // SGR-Pixel (?1016h) stays on 1-based SGR cell coordinates so leaked ?1016h from a multiplexer never sends pixels.
+    let (written, _) = queued(vec![
+        out("\x1b[?1000h\x1b[?1006h\x1b[?1016h"),
+        mouse(MouseAction::Press, left, 2.0, 1),
+        mouse(MouseAction::Release, left, 2.0, 1),
+    ]);
+    assert_eq!(written, b"\x1b[<0;3;2M\x1b[<0;3;2m");
     // A click that wobbles within its cell selects nothing; a drag whose start the program has cleared away ends.
     let (_, frame) = queued(vec![
         out("hello\r\nworld wide"),

@@ -89,14 +89,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXPADDEDBORDER, SM_CYDRAG, SM_CYSIZEFRAME, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWDEFAULT,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_METRICS_INDEX,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
-    WM_CLOSE, WM_CONTEXTMENU, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-    WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_PAINT,
-    WM_PASTE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_OVERLAPPEDWINDOW, WS_POPUP,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_PAINT, WM_PASTE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
+    WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -420,6 +420,7 @@ struct PasteConfirm {
 pub(crate) struct App {
     hwnd: HWND,
     renderer: Renderer,
+    composition: bool,
     dpi: u32,
     /// A frame or blink phase not yet drawn, and whether the swap chain can take one.
     dirty: bool,
@@ -430,6 +431,8 @@ pub(crate) struct App {
     /// oldest key not yet echoed, moved to `echoed` by the next frame from any pane, and the present that draws it
     /// writes its age in µs. A key with no output (Shift alone) is closed by the next unrelated frame.
     latency: Option<std::fs::File>,
+    /// Opt-in mouse click diagnostic log when `KURRILO_MOUSE_LOG` names a file (press/release only; off by default).
+    mouse_log: Option<std::fs::File>,
     typed: Option<Instant>,
     echoed: Option<Instant>,
     cursor_on: bool,
@@ -961,9 +964,22 @@ impl Pane {
     }
 }
 
+/// Whether the config (defaults or any profile) uses transparency, requiring a DirectComposition swap chain.
+fn uses_transparency(config: &Config) -> bool {
+    config.background_opacity < 1.0 || config.profiles.iter().any(|p| p.config.background_opacity < 1.0)
+}
+
 /// Runs a kurrilo window, or with `quick` the quick terminal's resident.
 pub fn run(quick: bool) -> Result<()> {
     QUICK.store(quick, Ordering::Relaxed);
+    let config_path = config_path();
+    let loaded = load_config(config_path.as_ref());
+    let (config, mut warnings) = loaded.clone();
+    // Started by hand with no global key: nothing could show it or end it.
+    if quick && config.quick_key.is_none() {
+        return Ok(());
+    }
+    let composition = quick || uses_transparency(&config);
     // SAFETY: plain Win32 calls with valid arguments; `wndproc` matches WNDPROC. OLE, for drops, on this thread only.
     let hwnd = unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
@@ -982,10 +998,12 @@ pub fn run(quick: bool) -> Result<()> {
         if RegisterClassW(&class) == 0 {
             return Err(windows::core::Error::from_thread().into());
         }
-        // Both windows use DirectComposition (WS_EX_NOREDIRECTIONBITMAP) so opacity and Windows 11 blur work live.
-        let (ex, style) = match quick {
-            true => (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, WS_POPUP),
-            false => (WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW),
+        // Only enable DirectComposition (WS_EX_NOREDIRECTIONBITMAP) when quick or transparency is configured,
+        // keeping opaque windows on the fastest HWND Independent Flip path.
+        let (ex, style) = match (quick, composition) {
+            (true, _) => (WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, WS_POPUP),
+            (false, true) => (WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW),
+            (false, false) => (WINDOW_EX_STYLE::default(), WS_OVERLAPPEDWINDOW),
         };
         CreateWindowExW(
             ex,
@@ -1009,13 +1027,6 @@ pub fn run(quick: bool) -> Result<()> {
     // SAFETY: hwnd is this window.
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let (width, height) = client_size(hwnd)?;
-    let config_path = config_path();
-    let loaded = load_config(config_path.as_ref());
-    let (config, mut warnings) = loaded.clone();
-    // Started by hand with no global key: nothing could show it or end it.
-    if quick && config.quick_key.is_none() {
-        return Ok(());
-    }
     if quick {
         // Its size from the start, so its first pane's grid is right.
         let (rect, _) = quick::place(&config);
@@ -1033,15 +1044,17 @@ pub fn run(quick: bool) -> Result<()> {
         };
     }
     let (width, height) = if quick { client_size(hwnd)? } else { (width, height) };
-    let (mut renderer, font_warnings) = Renderer::new(hwnd, dpi, width, height, &config, quick, true)?;
-    let initial_profile = config.profile(config.default_profile.as_deref());
-    quick::backdrop(
-        hwnd,
-        initial_profile.background,
-        initial_profile.background_opacity,
-        initial_profile.background_blur,
-        quick,
-    );
+    let (mut renderer, font_warnings) = Renderer::new(hwnd, dpi, width, height, &config, quick, composition)?;
+    if composition {
+        let initial_profile = config.profile(config.default_profile.as_deref());
+        quick::backdrop(
+            hwnd,
+            initial_profile.background,
+            initial_profile.background_opacity,
+            initial_profile.background_blur,
+            quick,
+        );
+    }
     if !quick {
         // At most 120 × 30 cells, as Windows Terminal opens, rather than Windows' three quarters of the screen.
         let profile = config.default_profile.as_deref();
@@ -1175,11 +1188,14 @@ pub fn run(quick: bool) -> Result<()> {
     let app = App {
         hwnd,
         renderer,
+        composition,
         dpi,
         dirty: false,
         ready: false,
         sizing: false,
         latency: std::env::var_os("KURRILO_LATENCY").and_then(|path| std::fs::File::create(path).ok()),
+        mouse_log: std::env::var_os("KURRILO_MOUSE_LOG")
+            .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok()),
         typed: None,
         echoed: None,
         cursor_on: true,
@@ -4137,6 +4153,9 @@ impl App {
     }
 
     fn apply_backdrop(&self) {
+        if !self.composition {
+            return;
+        }
         let profile = self.config.0.profile(self.tabs[self.active].profile.as_deref());
         quick::backdrop(
             self.hwnd,
@@ -5282,6 +5301,16 @@ impl App {
             unsafe { ReleaseCapture()? };
         }
         let at = [x - left, y - top];
+        if action != MouseAction::Motion && self.mouse_log.is_some() {
+            let grid = self.pane().grid;
+            if let Some(file) = &mut self.mouse_log {
+                let _ = writeln!(
+                    file,
+                    "win action={action:?} btn={button:?} mods={mods:#x} dpi={} xy=({x:.1},{y:.1}) rect=[{:.1},{:.1},{:.1},{:.1}] origin=({left:.1},{top:.1}) at=({:.1},{:.1}) cell={}x{} grid={}x{} program={program}",
+                    self.dpi, rect[0], rect[1], rect[2], rect[3], at[0], at[1], cell.0, cell.1, grid.0, grid.1
+                );
+            }
+        }
         // Any press ends a held one; a held one is followed to its end even if a program has taken the mouse since.
         if action == MouseAction::Press {
             self.held = None;
