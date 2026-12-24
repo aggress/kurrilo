@@ -56,7 +56,7 @@ When you run multiple AI coding agents (Claude Code, Codex, Gemini CLI, and frie
 | **VT engine** | `libghostty-vt` — Kitty graphics, Kitty keyboard protocol, synchronized output, OSC 7/8/9/52/133/7501, and Ghostty-compatible `key = value` config & themes. |
 | **GPU rendering** | Direct3D 11 instanced renderer + DirectWrite glyph atlas, per-monitor DPI scaling, and automatic WARP software fallback. |
 | **Remote SSH / SFTP** | Pane-aware drag-in, drag-out (single files and nested folders, optional `.zip`), and clipboard image paste over Windows' built-in `ssh.exe`/`sftp.exe` for `herdr` and `tmux`. |
-| **Native UI** | Drag-and-drop tabs and splits, visual Settings window (`Ctrl+,`) with live reload, configurable tab/activity fonts & colours, dark and light themes. |
+| **Native UI** | Drag-and-drop tabs and splits, visual Settings window (`Ctrl+,`) with live reload, configurable tab/activity fonts & colours, window transparency, Windows 11 Acrylic/Mica blur, custom background images, and 20 built-in dark, light, and glass themes (**Obsidian Aperture**, **Estuary Glass**, **Warm Vellum**). |
 | **Zero-bloat install** | Microsoft Store (signed, auto-updating) or a zero-install portable zip with statically linked CRT, bundled `conpty.dll` + `OpenConsole.exe`, and bundled JetBrains Mono + Nerd Fonts Symbols. No telemetry, no account required. |
 
 <p align="center">
@@ -116,7 +116,7 @@ winget install 9MV5KFH23RDZ
 
 ### 2. Portable Zip (GitHub Releases)
 
-Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, without a leading `v`, e.g. `0.22.3`) from [GitHub Releases](https://github.com/aggress/kurrilo/releases), open **PowerShell** in that folder, and run:
+Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, without a leading `v`, e.g. `0.23.2`) from [GitHub Releases](https://github.com/aggress/kurrilo/releases), open **PowerShell** in that folder, and run:
 
 ```powershell
 Unblock-File .\kurrilo-<version>-x64.zip
@@ -232,8 +232,18 @@ Profiles are stored as separate files inside `%LOCALAPPDATA%\kurrilo\profiles\<n
 # %LOCALAPPDATA%\kurrilo\profiles\web1
 name = web1
 command = ssh web1
-theme = Default (One Dark)
+theme = Obsidian Aperture
+background-opacity = 0.85
+background-blur = acrylic
 ```
+
+Opaque windows (`background-opacity = 1`, the default) stay on a zero-overhead `CreateSwapChainForHwnd` Independent Flip path; translucent themes and custom background images (`background-image`, `background-image-opacity`, `background-image-fit`, `background-image-position`) use triple-buffered DirectComposition with Windows 11 Acrylic or Mica blur while keeping terminal text 100% opaque.
+
+<p align="center">
+  <img src="docs/media/glass-themes.png" alt="kurrilo Obsidian Aperture Acrylic glass theme over Windows 11 desktop">
+  <br>
+  <sub>Translucent Acrylic glass (<code>Obsidian Aperture</code>) alongside <code>Estuary Glass</code> and <code>Warm Vellum</code>, configurable per profile or globally in Settings (<code>Ctrl+,</code>).</sub>
+</p>
 
 ## About the name
 
