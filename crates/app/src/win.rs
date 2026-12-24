@@ -431,10 +431,14 @@ pub(crate) struct App {
     /// oldest key not yet echoed, moved to `echoed` by the next frame from any pane, and the present that draws it
     /// writes its age in µs. A key with no output (Shift alone) is closed by the next unrelated frame.
     latency: Option<std::fs::File>,
-    /// Opt-in mouse click diagnostic log when `KURRILO_MOUSE_LOG` names a file (press/release only; off by default).
+    /// Opt-in mouse click / diagnostics log when `--diagnostics` or `KURRILO_MOUSE_LOG` names a file (off by default).
     mouse_log: Option<std::fs::File>,
+    /// True when started with `--diagnostics` / `/diagnostics` (adds startup, slow-draw, and input-RTT logging).
+    diag_enabled: bool,
     typed: Option<Instant>,
     echoed: Option<Instant>,
+    mouse_pending: Option<Instant>,
+    mouse_echoed: Option<Instant>,
     cursor_on: bool,
     /// The key a shortcut took, whose release the program never hears.
     taken: Option<u16>,
@@ -970,7 +974,7 @@ fn uses_transparency(config: &Config) -> bool {
 }
 
 /// Runs a kurrilo window, or with `quick` the quick terminal's resident.
-pub fn run(quick: bool) -> Result<()> {
+pub fn run(quick: bool, diag_path: Option<PathBuf>, args: Vec<String>) -> Result<()> {
     QUICK.store(quick, Ordering::Relaxed);
     let config_path = config_path();
     let loaded = load_config(config_path.as_ref());
@@ -1082,7 +1086,6 @@ pub fn run(quick: bool) -> Result<()> {
     warnings.extend(font_warnings);
     let grid = renderer.grid(renderer.content(), config.default_profile.as_deref());
     // The command line is for the first pane only, as Ghostty's `initial-command`; later ones run the config's.
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let first = (!args.is_empty() && !quick).then(|| {
         args.iter()
             .map(|a| {
@@ -1185,6 +1188,53 @@ pub fn run(quick: bool) -> Result<()> {
     } else {
         quick::ensure(&config);
     }
+    let mouse_log = match &diag_path {
+        Some(path) => match std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                warnings.push(format!("diagnostics log {}: {e}", path.display()));
+                None
+            }
+        },
+        None => std::env::var_os("KURRILO_MOUSE_LOG")
+            .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok()),
+    };
+    let diag_enabled = diag_path.is_some() && mouse_log.is_some();
+    if let (true, Some(mut file)) = (diag_enabled, mouse_log.as_ref()) {
+        let ts = crate::cli::utc_hms_ms();
+        let transparent_profiles = config
+            .profiles
+            .iter()
+            .filter(|p| p.config.background_opacity < 1.0)
+            .count();
+        let (cw, ch) = renderer.cell_size(config.default_profile.as_deref());
+        let (cols, rows) = pane.grid;
+        let mut header = format!(
+            "{ts} startup version={} pid={} quick={quick} log={}\n\
+             {ts} swapchain mode={} uses_transparency={} background_opacity={:.2} background_blur={:?} transparent_profiles={transparent_profiles}\n\
+             {ts} window dpi={dpi} size={width}x{height} cell={cw}x{ch} grid={cols}x{rows}\n\
+             {ts} config path={} warnings={}\n",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id(),
+            diag_path
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            if composition { "composition" } else { "hwnd" },
+            uses_transparency(&config),
+            config.background_opacity,
+            config.background_blur,
+            config_path
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "<none>".to_string()),
+            warnings.len()
+        );
+        for w in &warnings {
+            let _ = std::fmt::Write::write_fmt(&mut header, format_args!("{ts} config warning: {w}\n"));
+        }
+        let _ = file.write_all(header.as_bytes());
+    }
     let app = App {
         hwnd,
         renderer,
@@ -1194,10 +1244,12 @@ pub fn run(quick: bool) -> Result<()> {
         ready: false,
         sizing: false,
         latency: std::env::var_os("KURRILO_LATENCY").and_then(|path| std::fs::File::create(path).ok()),
-        mouse_log: std::env::var_os("KURRILO_MOUSE_LOG")
-            .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok()),
+        mouse_log,
+        diag_enabled,
         typed: None,
         echoed: None,
+        mouse_pending: None,
+        mouse_echoed: None,
         cursor_on: true,
         taken: None,
         click: (0, (0.0, 0.0), 0),
@@ -1290,7 +1342,7 @@ pub fn run(quick: bool) -> Result<()> {
                         let mut app = app.try_borrow_mut().ok()?;
                         let app = app.as_mut().filter(|app| app.hwnd == msg.hwnd)?;
                         let taken = app.shortcut(msg.wParam.0 as u16);
-                        if app.latency.is_some() && matches!(taken, Ok(false)) {
+                        if (app.latency.is_some() || app.diag_enabled) && matches!(taken, Ok(false)) {
                             app.typed.get_or_insert_with(Instant::now);
                         }
                         Some(taken)
@@ -1936,6 +1988,7 @@ impl App {
             WM_PAINT => self.paint()?,
             WM_FRAME => {
                 self.echoed = self.echoed.or(self.typed.take());
+                self.mouse_echoed = self.mouse_echoed.or(self.mouse_pending.take());
                 // A closed pane's last frame finds no pane.
                 let Some(i) = self.tabs.iter().position(|t| t.panes.iter().any(|p| p.id == wparam.0)) else {
                     return Ok(true);
@@ -5107,6 +5160,13 @@ impl App {
         self.apply_backdrop();
         let (config, _) = &self.config;
         self.warnings.extend(self.renderer.set_config(config)?);
+        self.diag(format_args!(
+            "config_reloaded warnings={} background_opacity={:.2} uses_transparency={} swapchain={}",
+            self.warnings.len(),
+            self.config.0.background_opacity,
+            uses_transparency(&self.config.0),
+            if self.composition { "composition" } else { "hwnd" }
+        ));
         // The Control API doesn't reach the quick terminal.
         match (&self.control, config.control_api && self.quick.is_none()) {
             (Some((server, _)), true) => server.allowed.store(config.control_allow, Ordering::Relaxed),
@@ -5303,12 +5363,21 @@ impl App {
         let at = [x - left, y - top];
         if action != MouseAction::Motion && self.mouse_log.is_some() {
             let grid = self.pane().grid;
-            if let Some(file) = &mut self.mouse_log {
-                let _ = writeln!(
-                    file,
-                    "win action={action:?} btn={button:?} mods={mods:#x} dpi={} xy=({x:.1},{y:.1}) rect=[{:.1},{:.1},{:.1},{:.1}] origin=({left:.1},{top:.1}) at=({:.1},{:.1}) cell={}x{} grid={}x{} program={program}",
+            if let Some(mut file) = self.mouse_log.as_ref() {
+                let ts = crate::cli::utc_hms_ms();
+                let line = format!(
+                    "{ts} win action={action:?} btn={button:?} mods={mods:#x} dpi={} xy=({x:.1},{y:.1}) rect=[{:.1},{:.1},{:.1},{:.1}] origin=({left:.1},{top:.1}) at=({:.1},{:.1}) cell={}x{} grid={}x{} program={program}\n",
                     self.dpi, rect[0], rect[1], rect[2], rect[3], at[0], at[1], cell.0, cell.1, grid.0, grid.1
                 );
+                let _ = file.write_all(line.as_bytes());
+            }
+        }
+        if self.diag_enabled && program && button.is_some() {
+            match action {
+                MouseAction::Press => self.mouse_pending = Some(Instant::now()),
+                MouseAction::Motion | MouseAction::Release => {
+                    self.mouse_pending.get_or_insert_with(Instant::now);
+                }
             }
         }
         // Any press ends a held one; a held one is followed to its end even if a program has taken the mouse since.
@@ -5439,6 +5508,7 @@ impl App {
         if dpi != self.dpi {
             self.dpi = dpi;
             self.renderer.set_dpi(dpi)?;
+            self.diag(format_args!("dpi_changed dpi={dpi} size={width}x{height}"));
         }
         self.renderer.resize(width, height)?;
         // Draw now: while a border is dragged, Windows runs its own message loop and ours doesn't get a turn.
@@ -5654,10 +5724,36 @@ impl App {
                 dropping: self.dropping,
                 block: self.menu.and(self.block.as_ref()).and_then(|b| b.bar),
             };
+            let pane_count = scene.panes.len();
+            let draw_start = self.diag_enabled.then(Instant::now);
             self.renderer.draw(&scene)?;
+            let draw_ms = draw_start.map(|t| t.elapsed().as_secs_f64() * 1000.0);
             self.ready = false;
-            if let (Some(file), Some(at)) = (&mut self.latency, self.echoed.take()) {
-                let _ = writeln!(file, "{}", at.elapsed().as_micros());
+            if let Some(ms) = draw_ms {
+                if ms >= 20.0 {
+                    self.diag(format_args!(
+                        "slow draw ms={ms:.1} composition={} panes={pane_count}",
+                        self.composition
+                    ));
+                }
+                if let Some(at) = self.mouse_echoed.take() {
+                    let rtt_ms = at.elapsed().as_secs_f64() * 1000.0;
+                    if (50.0..5000.0).contains(&rtt_ms) {
+                        self.diag(format_args!("slow mouse_rtt ms={rtt_ms:.1} draw_ms={ms:.1}"));
+                    }
+                }
+            }
+            if let Some(at) = self.echoed.take() {
+                let us = at.elapsed().as_micros();
+                if let Some(file) = &mut self.latency {
+                    let _ = writeln!(file, "{us}");
+                }
+                if let Some(ms) = draw_ms {
+                    let key_ms = us as f64 / 1000.0;
+                    if (50.0..5000.0).contains(&key_ms) {
+                        self.diag(format_args!("slow key_rtt ms={key_ms:.1} draw_ms={ms:.1}"));
+                    }
+                }
             }
             // Images left for the next frame draw then.
             self.dirty = self.renderer.behind();
@@ -5665,6 +5761,16 @@ impl App {
         }
         self.dirty = false;
         Ok(())
+    }
+
+    /// Writes one timestamped line to the diagnostics log when `--diagnostics` is active.
+    fn diag(&self, msg: std::fmt::Arguments<'_>) {
+        if self.diag_enabled
+            && let Some(mut file) = self.mouse_log.as_ref()
+        {
+            let line = format!("{} {msg}\n", crate::cli::utc_hms_ms());
+            let _ = file.write_all(line.as_bytes());
+        }
     }
 }
 

@@ -1411,10 +1411,24 @@ pub enum MouseButton {
 }
 
 /// What `input` sends a program that has asked for the mouse; `wheel` turns it into a wheel notch, up if true.
-/// Opt-in click diagnostic log when `KURRILO_MOUSE_LOG` is set (off by default; press/release only).
+static MOUSE_LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+
+/// Directs VT-side mouse diagnostics to `path` for this process without mutating `KURRILO_MOUSE_LOG` in the
+/// environment (so child shells and `--quick` do not inherit it). Must be called before the first mouse event.
+pub fn init_mouse_log(path: &std::path::Path) {
+    let _ = MOUSE_LOG.set(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()
+            .map(std::sync::Mutex::new),
+    );
+}
+
+/// Opt-in click diagnostic log when `--diagnostics` or `KURRILO_MOUSE_LOG` is active (off by default).
 fn log_mouse(line: impl FnOnce() -> String) {
-    static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
-    let log = LOG.get_or_init(|| {
+    let log = MOUSE_LOG.get_or_init(|| {
         std::env::var_os("KURRILO_MOUSE_LOG")
             .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok())
             .map(std::sync::Mutex::new)
@@ -1422,7 +1436,19 @@ fn log_mouse(line: impl FnOnce() -> String) {
     if let Some(m) = log
         && let Ok(mut f) = m.lock()
     {
-        let _ = writeln!(f, "{}", line());
+        let dur = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = dur.as_secs() % 86_400;
+        let msg = format!(
+            "{:02}:{:02}:{:02}.{:03}Z {}\n",
+            secs / 3600,
+            (secs % 3600) / 60,
+            secs % 60,
+            dur.subsec_millis(),
+            line()
+        );
+        let _ = f.write_all(msg.as_bytes());
     }
 }
 

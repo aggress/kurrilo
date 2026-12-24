@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-24
+
+### Added
+- **Troubleshooting CLI flag (`--diagnostics` / `/diagnostics`):** Captures startup environment, swap-chain mode (`hwnd` vs `composition`), transparency/blur settings, DPI, window/cell/grid size, config warnings, DPI changes, config reloads, UTC-timestamped mouse press/release events, slow frame draws (`>= 20 ms`), and slow mouse/key input-to-paint round-trips (`50 ms`–`5000 ms`, paired with `draw_ms`) to `%TEMP%\kurrilo-diagnostics.log` (or an explicit path via `--diagnostics=<path>` / `/diagnostics:<path>`). Zero overhead when disabled.
+
 ## [0.23.1] - 2026-12-23
 
 ### Fixed
