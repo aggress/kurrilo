@@ -1,0 +1,21 @@
+# cargo deny policy (ops STANDARDS 9), checked for the Windows target that kurrilo ships for.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+# Every known security advisory fails the check (cargo deny's default).
+yanked = "deny"
+
+[bans]
+# Two versions of one crate are common and harmless; listed, not refused.
+multiple-versions = "allow"
+
+[sources]
+# Only crates.io: no other registries, no git dependencies. libghostty-vt is vendored by path.
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[licenses]
+# Permissive licences only. A new one fails the check until it is read and added here.
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]

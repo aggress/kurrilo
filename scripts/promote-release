@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Validate a released/vX.Y.Z promotion tag and rewrite prerelease notes (A-242).
+
+Refuses promotion unless:
+  1. The release tag matches vX.Y.Z and the GitHub release exists as a prerelease.
+  2. released/vX.Y.Z resolves to the exact same commit SHA as vX.Y.Z.
+  3. The annotated tag message contains 'GATE RESULT: PASS (8/8)'.
+
+Usage:
+  scripts/promote-release --release-tag v0.21.1 --release-commit SHA \
+      --promote-commit SHA --tag-message-file MSG --body-in IN --body-out OUT \
+      --is-prerelease true
+  scripts/promote-release --self-test
+"""
+import argparse, re, sys
+from pathlib import Path
+
+PENDING_HEADER = "> **Release test pending:** not yet the latest release."
+TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
+
+
+def validate_and_rewrite(
+    release_tag: str,
+    release_commit: str,
+    promote_commit: str,
+    tag_message: str,
+    current_body: str,
+    is_prerelease: bool,
+) -> str:
+    if not TAG_RE.match(release_tag):
+        raise ValueError(f"invalid release tag: {release_tag!r}")
+    if not is_prerelease:
+        raise ValueError(f"release {release_tag} is not a prerelease")
+    if not release_commit or not promote_commit:
+        raise ValueError("missing commit SHA for release or promotion tag")
+    if release_commit.lower() != promote_commit.lower():
+        raise ValueError(
+            f"commit mismatch: released/{release_tag} points to {promote_commit}, "
+            f"but {release_tag} points to {release_commit}"
+        )
+    msg = tag_message.strip()
+    if "GATE RESULT: PASS (8/8)" not in msg:
+        raise ValueError(f"released/{release_tag} tag message missing 'GATE RESULT: PASS (8/8)'")
+
+    gate_block = "## Release Gate Verification\n\n" + msg
+    if PENDING_HEADER in current_body:
+        return current_body.replace(PENDING_HEADER, gate_block, 1)
+    return gate_block + "\n\n" + current_body.lstrip()
+
+
+def run_self_test() -> None:
+    sha_a = "a" * 40
+    sha_b = "b" * 40
+    good_msg = "GATE RESULT: PASS (8/8)\nKURRILO_EXE_SHA256: 1234\nKURRILO_MSIX_SHA256: 5678\n"
+    body = f"{PENDING_HEADER}\n\n## What's Changed\n- Fix things\n"
+
+    # 1. Refusal on commit SHA mismatch (A-242 tests-first requirement)
+    try:
+        validate_and_rewrite("v0.21.1", sha_a, sha_b, good_msg, body, True)
+        raise AssertionError("expected commit mismatch to fail")
+    except ValueError as e:
+        assert "commit mismatch" in str(e), f"unexpected error: {e}"
+
+    # 2. Refusal when release is not a prerelease
+    try:
+        validate_and_rewrite("v0.21.1", sha_a, sha_a, good_msg, body, False)
+        raise AssertionError("expected non-prerelease to fail")
+    except ValueError as e:
+        assert "not a prerelease" in str(e), f"unexpected error: {e}"
+
+    # 3. Refusal when tag message lacks GATE RESULT: PASS (8/8)
+    try:
+        validate_and_rewrite("v0.21.1", sha_a, sha_a, "no gate result", body, True)
+        raise AssertionError("expected missing PASS to fail")
+    except ValueError as e:
+        assert "GATE RESULT: PASS (8/8)" in str(e), f"unexpected error: {e}"
+
+    # 4. Happy path replaces pending header and preserves release notes
+    out = validate_and_rewrite("v0.21.1", sha_a, sha_a, good_msg, body, True)
+    assert PENDING_HEADER not in out
+    assert "## Release Gate Verification" in out
+    assert "GATE RESULT: PASS (8/8)" in out
+    assert "## What's Changed" in out
+    print("promote-release self-test: 4/4 PASS")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--release-tag")
+    ap.add_argument("--release-commit")
+    ap.add_argument("--promote-commit")
+    ap.add_argument("--tag-message-file", type=Path)
+    ap.add_argument("--body-in", type=Path)
+    ap.add_argument("--body-out", type=Path)
+    ap.add_argument("--is-prerelease")
+    args = ap.parse_args()
+
+    if args.self_test:
+        run_self_test()
+        return
+
+    try:
+        rewritten = validate_and_rewrite(
+            release_tag=args.release_tag or "",
+            release_commit=(args.release_commit or "").strip(),
+            promote_commit=(args.promote_commit or "").strip(),
+            tag_message=args.tag_message_file.read_text(encoding="utf-8"),
+            current_body=args.body_in.read_text(encoding="utf-8"),
+            is_prerelease=(args.is_prerelease or "").lower() == "true",
+        )
+    except ValueError as e:
+        sys.exit(f"promote-release: REFUSED: {e}")
+
+    args.body_out.write_text(rewritten, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

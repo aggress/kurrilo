@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Writes winget's three manifests for the zips `scripts/package` made (x64, and arm64 if built), into
+# target/package/winget/<version>/. `scripts/winget [base url]` defaults to the GitHub release URL.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+base=${1:-https://github.com/aggress/kurrilo/releases/download/v$version}
+out=target/package/winget/$version
+mkdir -p "$out"
+installers() {
+    for arch in x64 arm64; do
+        local zip=target/package/kurrilo-$version-$arch.zip
+        [[ -f $zip ]] || continue
+        local sum
+        sum=$(sha256sum "$zip" | cut -d' ' -f1)
+        printf -- '- Architecture: %s\n  InstallerUrl: %s\n  InstallerSha256: %s\n' "$arch" "$base/${zip##*/}" "${sum^^}"
+    done
+}
+[[ -f target/package/kurrilo-$version-x64.zip ]] || { echo "no x64 zip: run scripts/package" >&2; exit 1; }
+id=aggress.kurrilo schema=1.9.0
+line() { echo "# yaml-language-server: \$schema=https://aka.ms/winget-manifest.$1.$schema.schema.json"; echo; }
+{
+    line version
+    printf 'PackageIdentifier: %s\nPackageVersion: %s\nDefaultLocale: en-GB\nManifestType: version\nManifestVersion: %s\n' \
+        "$id" "$version" "$schema"
+} >"$out/$id.yaml"
+{
+    line installer
+    cat <<YAML
+PackageIdentifier: $id
+PackageVersion: $version
+# The plan's floor, Windows 10 22H2.
+MinimumOSVersion: 10.0.19045.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: kurrilo\\kurrilo.exe
+  PortableCommandAlias: kurrilo
+- RelativeFilePath: kurrilo\\kurrilo-ctl.exe
+  PortableCommandAlias: kurrilo-ctl
+# On PATH as a folder, not a symlink: kurrilo finds conpty.dll and fonts/ beside the exe's own path.
+ArchiveBinariesDependOnPath: true
+Installers:
+$(installers)
+ManifestType: installer
+ManifestVersion: $schema
+YAML
+} >"$out/$id.installer.yaml"
+{
+    line defaultLocale
+    cat <<YAML
+PackageIdentifier: $id
+PackageVersion: $version
+PackageLocale: en-GB
+Publisher: aggress
+PackageName: kurrilo
+PackageUrl: https://github.com/aggress/kurrilo
+License: MIT OR Apache-2.0
+ShortDescription: A native Windows terminal emulator.
+ManifestType: defaultLocale
+ManifestVersion: $schema
+YAML
+} >"$out/$id.locale.en-GB.yaml"
+ls "$out"

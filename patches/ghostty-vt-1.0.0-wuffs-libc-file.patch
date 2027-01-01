@@ -1,0 +1,12 @@
+--- a/pkg/wuffs/build.zig	2026-11-06 22:28:06.000000000 +0000
++++ b/pkg/wuffs/build.zig	2026-11-08 16:05:48.374210724 +0000
+@@ -97,6 +97,9 @@
+             .optimize = optimize,
+             .include_paths = include_paths,
+             .link_libc = windows,
++            // Cross builds to Windows find the MSVC CRT and SDK only through ZIG_LIBC, which translate-c does not
++            // read itself; Zig 0.17 dropped `b.libc_file`, so take it from the environment.
++            .libc_file = if (b.graph.environ_map.get("ZIG_LIBC")) |f| .{ .direct = .{ .cwd_relative = f } } else .detect_darwin,
+             .extra_args = macro_flags,
+         });
+ 

@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Cross-builds kurrilo for x86_64-pc-windows-msvc from Linux, or
+# with ARCH=arm64 for aarch64-pc-windows-msvc (built, not run: the VM is x64).
+# Needs cargo-xwin and Zig 0.17.1 on PATH; DOWNLOADS names a folder holding the files below by name, for a build
+# with no network. Extra arguments go to `cargo xwin`, e.g. `scripts/xbuild build --release`; `scripts/xbuild fetch`
+# only downloads.
+# Also fetches Microsoft's ConPTY and the fonts, and copies them, with
+# the notices, next to the built exe.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+case ${ARCH:-x64} in
+    x64) target=x86_64-pc-windows-msvc lib=x86_64 nuget=x64 ;;
+    arm64) target=aarch64-pc-windows-msvc lib=aarch64 nuget=arm64 ;;
+    *) echo "ARCH is x64 or arm64" >&2; exit 2 ;;
+esac
+# libghostty-vt 1.0.0's release tarballs; these sums are from its SHA256SUMS, whose minisign signature was checked
+# against the key in PACKAGING-LIBGHOSTTY.md on 8 Nov 2026.
+vt=1.0.0
+vt_sum=4a6ef758be721923e1969e7b81b443dcc92d8dd3fb5a39600c03a8817a753676
+deps_sum=4d5ea5e448e4c7ea8fb55ccbaa8668f2a97d44f438cee831e2b7ecd162d85c29
+src=$root/target/libghostty-vt-$vt
+deps=$root/target/libghostty-vt-$vt-deps
+# cargo-xwin keeps the CRT and SDK in an xwin folder inside its cache.
+xwin=${XWIN_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin}/xwin
+mkdir -p "$root/target"
+
+# Downloads URL to FILE, or with DOWNLOADS set copies it from there by the URL's last part, for a build with no network;
+# the callers check its sha256 either way.
+get() {
+    if [[ -n ${DOWNLOADS:-} ]]; then cp "$DOWNLOADS/${2##*/}" "$1"; else curl --proto '=https' --tlsv1.2 -fsSLo "$1" "$2"; fi
+}
+# Downloads a release tarball, checks its sha256 and unpacks it beside the others; unpacked once per sum.
+release() {
+    local dir=$1 name=$2 sum=$3
+    rm -rf "$dir"
+    get "$dir.tar.gz" "https://release.files.ghostty.org/libghostty-vt/$vt/$name.tar.gz"
+    echo "$sum  $dir.tar.gz" | sha256sum --quiet -c
+    tar --no-same-owner --no-same-permissions -xzf "$dir.tar.gz" -C "$(dirname "$dir")"
+    rm "$dir.tar.gz"
+}
+# Unpacked again when the tarball or the patch changes.
+patch=$root/patches/ghostty-vt-$vt-wuffs-libc-file.patch
+unpacked=$src/.sha256-$vt_sum-$(sha256sum <"$patch" | cut -c1-12)
+if [[ ! -f $unpacked ]]; then
+    release "$src" "libghostty-vt-$vt" "$vt_sum"
+    patch -d "$src" -p1 --quiet <"$patch"
+    touch "$unpacked"
+fi
+if [[ ! -f $deps/.sha256-$deps_sum ]]; then
+    release "$deps" "libghostty-vt-$vt-deps" "$deps_sum"
+    touch "$deps/.sha256-$deps_sum"
+fi
+
+# Downloads a zip once, checks its sha256, and keeps only the named members, flattened into the directory.
+fetch() {
+    local dir=$1 url=$2 sum=$3
+    shift 3
+    if [[ -f $dir/$sum ]]; then return; fi
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    get "$dir/download.zip" "$url"
+    echo "$sum  $dir/download.zip" | sha256sum --quiet -c
+    python3 -I - "$dir" "$@" <<'PY'
+import sys, zipfile
+out, names = sys.argv[1], sys.argv[2:]
+with zipfile.ZipFile(f"{out}/download.zip") as z:
+    for name in names:
+        open(f"{out}/{name.rsplit('/', 1)[-1]}", "wb").write(z.read(name))
+PY
+    rm "$dir/download.zip"
+    touch "$dir/$sum"
+}
+
+conpty=$root/target/conpty-$nuget
+fetch "$conpty" https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.25.260930003/microsoft.windows.console.conpty.1.25.260930003.nupkg \
+    02b07b349af66d801159bdf9e440d4a1ce78bb951f37fc8609731665afdae7ee \
+    runtimes/win-$nuget/native/conpty.dll build/native/runtimes/$nuget/OpenConsole.exe
+# Each font file matched Ghostty's own pinned copy (its build.zig.zon) on 7 Nov 2026.
+fonts=$root/target/fonts
+fetch "$fonts/jetbrains-mono" https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip \
+    6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf \
+    fonts/ttf/JetBrainsMono-{Regular,Bold,Italic,BoldItalic}.ttf
+nf_strip="$fonts/nerd-fonts/.stripped-$(sha256sum <"$root/scripts/strip-font-logos" | cut -c1-12)"
+[[ -f $nf_strip ]] || rm -rf "$fonts/nerd-fonts"
+fetch "$fonts/nerd-fonts" https://github.com/ryanoasis/nerd-fonts/releases/download/v3.4.0/NerdFontsSymbolsOnly.zip \
+    8e617904b980fe3648a4b116808788fe50c99d2d495376cb7c0badbd8a564c47 \
+    SymbolsNerdFontMono-Regular.ttf
+if [[ ! -f $nf_strip ]]; then
+    python3 -I "$root/scripts/strip-font-logos" "$fonts/nerd-fonts/SymbolsNerdFontMono-Regular.ttf"
+    touch "$nf_strip"
+fi
+
+# `fetch` stops here: libghostty-vt unpacked for scripts/test.
+[[ ${1:-} == fetch ]] && exit 0
+
+if [[ ! -d $xwin/crt/lib/$lib ]]; then
+    cargo xwin env --target $target >/dev/null
+fi
+
+libc=$root/target/zig-libc-$lib-windows-msvc.txt
+cat >"$libc" <<LIBC
+include_dir=$xwin/sdk/include/ucrt
+sys_include_dir=$xwin/crt/include
+crt_dir=$xwin/sdk/lib/ucrt/$lib
+msvc_lib_dir=$xwin/crt/lib/$lib
+kernel32_lib_dir=$xwin/sdk/lib/um/$lib
+cc_dir=$xwin/crt/lib/$lib
+darwin_sdk_dir=
+LIBC
+
+export GHOSTTY_SOURCE_DIR=$src GHOSTTY_ZIG_SYSTEM_DIR=$deps ZIG_LIBC=$libc
+cd "$root"
+if [[ ${REPRODUCIBLE:-0} == 1 ]]; then
+    export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
+    target_var=CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_RUSTFLAGS
+    export "$target_var=-C target-feature=+crt-static -C link-arg=/ignore:4099 -C link-arg=/DEPENDENTLOADFLAG:0x800 --remap-path-prefix=$root=."
+fi
+cargo_cmd=(cargo)
+if [[ ${CARGO_AUDITABLE:-0} == 1 ]]; then
+    cargo_cmd=(cargo auditable)
+fi
+"${cargo_cmd[@]}" xwin "${1:-build}" --locked --target $target --workspace "${@:2}"
+for out in "${CARGO_TARGET_DIR:-target}"/$target/{debug,release}; do
+    if [[ -d $out ]]; then
+        cp "$conpty/conpty.dll" "$conpty/OpenConsole.exe" THIRD_PARTY_NOTICES.md CRATE_NOTICES.md "$out/"
+        mkdir -p "$out/fonts"
+        cp "$fonts"/*/*.ttf "$out/fonts/"
+        python3 -I "$root/scripts/strip-font-logos" --check "$out/fonts/SymbolsNerdFontMono-Regular.ttf"
+    fi
+done
+
+# A clean Windows has only its own DLLs (no VC++ redistributable): fail on an exe that imports anything else.
+if [[ ${1:-build} == build ]]; then
+    profile=debug
+    if [[ " $* " == *" --release "* ]]; then profile=release; fi
+    python3 -I - "${CARGO_TARGET_DIR:-target}"/$target/$profile/kurrilo*.exe <<'PY'
+import os, struct, sys
+system = {"kernel32", "ntdll", "user32", "gdi32", "advapi32", "dcomp", "shell32", "dwmapi", "imm32", "ole32", "oleaut32", "combase", "d2d1",
+          "d3d11", "dwrite", "d3dcompiler_47", "bcrypt", "bcryptprimitives", "iphlpapi", "dbghelp"}
+bad = []
+for exe in (f for f in sys.argv[1:] if os.path.exists(f)):
+    d = open(exe, "rb").read()
+    pe = struct.unpack_from("<I", d, 0x3C)[0]
+    count, opt_size = struct.unpack_from("<H", d, pe + 6)[0], struct.unpack_from("<H", d, pe + 20)[0]
+    opt = pe + 24
+    sections = [struct.unpack_from("<8xIIII", d, opt + opt_size + 40 * i) for i in range(count)]
+    def offset(rva):
+        return next(rva - va + raw for size, va, raw_size, raw in sections if va <= rva < va + max(size, raw_size))
+    entry = offset(struct.unpack_from("<I", d, opt + 120)[0])
+    while (name := struct.unpack_from("<12xI", d, entry)[0]):
+        at = offset(name)
+        dll = d[at:d.index(b"\0", at)].decode().lower().removesuffix(".dll")
+        if dll not in system and not dll.startswith("api-ms-win-core-"):
+            bad.append(f"{exe} imports {dll}.dll")
+        entry += 20
+    # Verify /DEPENDENTLOADFLAG:0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32) wasn't dropped by RUSTFLAGS.
+    lc_rva, lc_size = struct.unpack_from("<II", d, opt + 192)
+    if lc_rva == 0 or lc_size == 0:
+        bad.append(f"{exe} missing PE load config (/DEPENDENTLOADFLAG:0x800)")
+    else:
+        lc = offset(lc_rva)
+        struct_size = struct.unpack_from("<I", d, lc)[0]
+        flags = struct.unpack_from("<H", d, lc + 0x4E)[0] if struct_size >= 0x50 else 0
+        if (flags & 0x800) == 0:
+            bad.append(f"{exe} DependentLoadFlags=0x{flags:x} (expected 0x800)")
+if bad:
+    sys.exit("not on a clean Windows:\n" + "\n".join(bad))
+PY
+fi

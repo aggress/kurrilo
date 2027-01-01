@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# The Linux unit tests, needing no network: libghostty-vt unpacked by xbuild, where.cargo/config.toml names it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/xbuild fetch
+cargo test -q --locked -p kurrilo-config -p kurrilo-render -p kurrilo-vt

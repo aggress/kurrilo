@@ -1,0 +1,44 @@
+[package]
+name = "kurrilo-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+kurrilo-config = { path = "../crates/config" }
+kurrilo-render = { path = "../crates/render" }
+kurrilo-vt = { path = "../crates/vt" }
+
+[[bin]]
+name = "vt_stream"
+path = "fuzz_targets/vt_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "herdr_parse"
+path = "fuzz_targets/herdr_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_parse"
+path = "fuzz_targets/config_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_copy"
+path = "fuzz_targets/ssh_copy.rs"
+test = false
+doc = false
+bench = false
