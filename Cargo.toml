@@ -12,7 +12,7 @@ repository = "https://github.com/aggress/kurrilo"
 rust-version = "1.90"
 
 [workspace.dependencies]
-serde = { version = "=1.0.228", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
 libghostty-vt = { path = "vendor/libghostty-vt", default-features = false, features = ["kitty-graphics"] }
