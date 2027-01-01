@@ -116,7 +116,7 @@ winget install 9MV5KFH23RDZ
 
 ### 2. Portable Zip (GitHub Releases)
 
-Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, without a leading `v`, e.g. `0.23.2`) from [GitHub Releases](https://github.com/aggress/kurrilo/releases), open **PowerShell** in that folder, and run:
+Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, without a leading `v`, e.g. `0.23.3`) from [GitHub Releases](https://github.com/aggress/kurrilo/releases), open **PowerShell** in that folder, and run:
 
 ```powershell
 Unblock-File .\kurrilo-<version>-x64.zip

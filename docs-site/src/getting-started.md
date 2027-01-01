@@ -9,7 +9,7 @@
 
 ### Portable Zip
 
-Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, `<version>` without a leading `v`, e.g. `0.20.0`) and `SHA256SUMS` into the same folder from [GitHub Releases](https://github.com/aggress/kurrilo/releases) (or use a self-built `target/package` zip and `SHA256SUMS`, skipping `gh attestation verify`), open **Windows PowerShell 5.1 or PowerShell 7** in that folder, and run (`Unblock-File`, `Expand-Archive`, and `cd` print nothing on success; if `kurrilo\` already exists, delete it first or pass `-Force` to `Expand-Archive`; `.\kurrilo.exe` opens the window and returns your prompt immediately):
+Download `kurrilo-<version>-x64.zip` (or `-arm64.zip`, `<version>` without a leading `v`, e.g. `0.23.3`) and `SHA256SUMS` into the same folder from [GitHub Releases](https://github.com/aggress/kurrilo/releases) (or use a self-built `target/package` zip and `SHA256SUMS`, skipping `gh attestation verify`), open **Windows PowerShell 5.1 or PowerShell 7** in that folder, and run (`Unblock-File`, `Expand-Archive`, and `cd` print nothing on success; if `kurrilo\` already exists, delete it first or pass `-Force` to `Expand-Archive`; `.\kurrilo.exe` opens the window and returns your prompt immediately):
 
 ```powershell
 (Get-FileHash .\kurrilo-<version>-x64.zip -Algorithm SHA256).Hash -eq ((Get-Content .\SHA256SUMS | Select-String 'kurrilo-<version>-x64.zip').Line -split '\s+')[0]
@@ -32,7 +32,7 @@ winget install aggress.kurrilo
 
 - **Portable Zip:** delete the extracted `kurrilo` folder.
 - **winget:** run `winget uninstall aggress.kurrilo`.
-- To also remove saved configuration and profiles, delete `%APPDATA%\kurrilo`.
+- To also remove saved configuration and profiles, delete `%LOCALAPPDATA%\kurrilo`.
 
 ## Code signing policy
 

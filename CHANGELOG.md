@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.3] - 2027-01-01
+
+### Changed
+- Maintenance release published from the fresh repository baseline with immutable releases and 7-day Dependabot cooldown enabled.
+
 ## [0.23.2] - 2026-12-24
 
 ### Added
